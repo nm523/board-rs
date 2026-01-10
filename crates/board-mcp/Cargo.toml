@@ -8,7 +8,9 @@ license.workspace = true
 [dependencies]
 board-domain.workspace = true
 board-app.workspace = true
+board-sqlite.workspace = true
 rmcp.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+schemars.workspace = true

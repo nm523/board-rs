@@ -3,4 +3,6 @@
 //! This crate provides an MCP server that allows LLM agents to
 //! interact with the Kanban board.
 
-// TODO: Implement MCP server in Phase 2
+mod server;
+
+pub use server::BoardMcpServer;

@@ -1,0 +1,580 @@
+//! MCP server implementation for board-rs.
+
+use board_app::{BoardService, CardService, ColumnService, CreateCardCommand};
+use board_domain::{CardStatus, Id, Priority, UnitOfWork};
+use rmcp::{
+    handler::server::{tool::ToolRouter, wrapper::Parameters},
+    model::{CallToolResult, Content, ServerCapabilities, ServerInfo},
+    tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+/// MCP server for the Kanban board.
+#[derive(Clone)]
+pub struct BoardMcpServer {
+    board_service: Arc<BoardService>,
+    card_service: Arc<CardService>,
+    column_service: Arc<ColumnService>,
+    tool_router: ToolRouter<Self>,
+}
+
+impl BoardMcpServer {
+    /// Create a new MCP server with the given unit of work.
+    pub fn new(uow: Arc<dyn UnitOfWork>) -> Self {
+        Self {
+            board_service: Arc::new(BoardService::new(uow.clone())),
+            card_service: Arc::new(CardService::new(uow.clone())),
+            column_service: Arc::new(ColumnService::new(uow)),
+            tool_router: Self::tool_router(),
+        }
+    }
+}
+
+// ============================================================================
+// Request types for tools
+// ============================================================================
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CreateBoardRequest {
+    /// Name of the board
+    pub name: String,
+    /// Optional description
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GetBoardRequest {
+    /// Board ID (UUID format)
+    pub board_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CreateCardRequest {
+    /// Column ID to place the card in
+    pub column_id: String,
+    /// Card title/summary
+    pub title: String,
+    /// Detailed description (markdown supported)
+    pub description: Option<String>,
+    /// Priority: low, medium, high, critical
+    pub priority: Option<String>,
+    /// Assignee identifier
+    pub assignee: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UpdateCardRequest {
+    /// Card ID to update
+    pub card_id: String,
+    /// New title (optional)
+    pub title: Option<String>,
+    /// New description (optional)
+    pub description: Option<String>,
+    /// New priority: low, medium, high, critical (optional)
+    pub priority: Option<String>,
+    /// New status: active, blocked, completed, archived (optional)
+    pub status: Option<String>,
+    /// New assignee (optional, use empty string to unassign)
+    pub assignee: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MoveCardRequest {
+    /// Card ID to move
+    pub card_id: String,
+    /// Target column ID
+    pub to_column_id: String,
+    /// Position in column (0 = top)
+    pub position: Option<i32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GetCardRequest {
+    /// Card ID
+    pub card_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AddCommentRequest {
+    /// Card ID
+    pub card_id: String,
+    /// Comment content
+    pub content: String,
+    /// Author identifier (defaults to "mcp-agent")
+    pub author: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListCardsRequest {
+    /// Board ID to list cards from
+    pub board_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListColumnsRequest {
+    /// Board ID
+    pub board_id: String,
+}
+
+// ============================================================================
+// Response types for structured output
+// ============================================================================
+
+#[derive(Debug, Serialize)]
+struct BoardSummary {
+    id: String,
+    name: String,
+    description: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct ColumnSummary {
+    id: String,
+    name: String,
+    position: i32,
+}
+
+#[derive(Debug, Serialize)]
+struct CardSummary {
+    id: String,
+    title: String,
+    column_id: String,
+    priority: String,
+    status: String,
+    assignee: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct BoardFullView {
+    board: BoardSummary,
+    columns: Vec<ColumnSummary>,
+    cards: Vec<CardSummary>,
+}
+
+// ============================================================================
+// Tool implementations
+// ============================================================================
+
+#[tool_router]
+impl BoardMcpServer {
+    #[tool(description = "List all available kanban boards")]
+    async fn list_boards(&self) -> Result<CallToolResult, McpError> {
+        let boards = self
+            .board_service
+            .list_boards()
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        let summaries: Vec<BoardSummary> = boards
+            .into_iter()
+            .map(|b| BoardSummary {
+                id: b.id.to_string(),
+                name: b.name,
+                description: b.description,
+            })
+            .collect();
+
+        let json = serde_json::to_string_pretty(&summaries)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(description = "Create a new kanban board with default columns (Backlog, To Do, In Progress, Review, Done)")]
+    async fn create_board(
+        &self,
+        Parameters(req): Parameters<CreateBoardRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let board = self
+            .board_service
+            .create_board(req.name, req.description)
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        let summary = BoardSummary {
+            id: board.id.to_string(),
+            name: board.name,
+            description: board.description,
+        };
+
+        let json = serde_json::to_string_pretty(&summary)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        Ok(CallToolResult::success(vec![Content::text(format!(
+            "Created board:\n{}",
+            json
+        ))]))
+    }
+
+    #[tool(description = "Get complete board state including all columns and cards")]
+    async fn get_board(
+        &self,
+        Parameters(req): Parameters<GetBoardRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let board_id: Id = req
+            .board_id
+            .parse()
+            .map_err(|e| McpError::invalid_params(format!("Invalid board_id: {}", e), None))?;
+
+        let view = self
+            .board_service
+            .get_board_full(board_id)
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?
+            .ok_or_else(|| McpError::invalid_params("Board not found", None))?;
+
+        let full_view = BoardFullView {
+            board: BoardSummary {
+                id: view.board.id.to_string(),
+                name: view.board.name,
+                description: view.board.description,
+            },
+            columns: view
+                .columns
+                .into_iter()
+                .map(|c| ColumnSummary {
+                    id: c.id.to_string(),
+                    name: c.name,
+                    position: c.position,
+                })
+                .collect(),
+            cards: view
+                .cards
+                .into_iter()
+                .map(|c| CardSummary {
+                    id: c.id.to_string(),
+                    title: c.title,
+                    column_id: c.column_id.to_string(),
+                    priority: c.priority.to_string(),
+                    status: c.status.to_string(),
+                    assignee: c.assignee,
+                })
+                .collect(),
+        };
+
+        let json = serde_json::to_string_pretty(&full_view)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(description = "List columns for a board")]
+    async fn list_columns(
+        &self,
+        Parameters(req): Parameters<ListColumnsRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let board_id: Id = req
+            .board_id
+            .parse()
+            .map_err(|e| McpError::invalid_params(format!("Invalid board_id: {}", e), None))?;
+
+        let columns = self
+            .column_service
+            .list_by_board(board_id)
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        let summaries: Vec<ColumnSummary> = columns
+            .into_iter()
+            .map(|c| ColumnSummary {
+                id: c.id.to_string(),
+                name: c.name,
+                position: c.position,
+            })
+            .collect();
+
+        let json = serde_json::to_string_pretty(&summaries)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(description = "Create a new card/task on the board")]
+    async fn create_card(
+        &self,
+        Parameters(req): Parameters<CreateCardRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let column_id: Id = req
+            .column_id
+            .parse()
+            .map_err(|e| McpError::invalid_params(format!("Invalid column_id: {}", e), None))?;
+
+        let priority = req
+            .priority
+            .as_ref()
+            .map(|p| p.parse::<Priority>())
+            .transpose()
+            .map_err(|e| McpError::invalid_params(format!("Invalid priority: {}", e), None))?;
+
+        let cmd = CreateCardCommand {
+            column_id,
+            title: req.title.clone(),
+            description: req.description,
+            priority,
+            assignee: req.assignee,
+            actor: "mcp-agent".to_string(),
+        };
+
+        let card = self
+            .card_service
+            .create_card(cmd)
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        let summary = CardSummary {
+            id: card.id.to_string(),
+            title: card.title,
+            column_id: card.column_id.to_string(),
+            priority: card.priority.to_string(),
+            status: card.status.to_string(),
+            assignee: card.assignee,
+        };
+
+        let json = serde_json::to_string_pretty(&summary)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        Ok(CallToolResult::success(vec![Content::text(format!(
+            "Created card:\n{}",
+            json
+        ))]))
+    }
+
+    #[tool(description = "Get details of a specific card")]
+    async fn get_card(
+        &self,
+        Parameters(req): Parameters<GetCardRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let card_id: Id = req
+            .card_id
+            .parse()
+            .map_err(|e| McpError::invalid_params(format!("Invalid card_id: {}", e), None))?;
+
+        let card = self
+            .card_service
+            .get_card(card_id)
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?
+            .ok_or_else(|| McpError::invalid_params("Card not found", None))?;
+
+        #[derive(Serialize)]
+        struct CardDetail {
+            id: String,
+            title: String,
+            description: Option<String>,
+            column_id: String,
+            priority: String,
+            status: String,
+            assignee: Option<String>,
+            created_at: String,
+            updated_at: String,
+        }
+
+        let detail = CardDetail {
+            id: card.id.to_string(),
+            title: card.title,
+            description: card.description,
+            column_id: card.column_id.to_string(),
+            priority: card.priority.to_string(),
+            status: card.status.to_string(),
+            assignee: card.assignee,
+            created_at: card.created_at.to_rfc3339(),
+            updated_at: card.updated_at.to_rfc3339(),
+        };
+
+        let json = serde_json::to_string_pretty(&detail)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(description = "Update a card's title, description, priority, status, or assignee")]
+    async fn update_card(
+        &self,
+        Parameters(req): Parameters<UpdateCardRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let card_id: Id = req
+            .card_id
+            .parse()
+            .map_err(|e| McpError::invalid_params(format!("Invalid card_id: {}", e), None))?;
+
+        let priority = req
+            .priority
+            .as_ref()
+            .map(|p| p.parse::<Priority>())
+            .transpose()
+            .map_err(|e| McpError::invalid_params(format!("Invalid priority: {}", e), None))?;
+
+        let status = req
+            .status
+            .as_ref()
+            .map(|s| s.parse::<CardStatus>())
+            .transpose()
+            .map_err(|e| McpError::invalid_params(format!("Invalid status: {}", e), None))?;
+
+        // Handle assignee: Some("") means unassign, Some(value) means assign, None means no change
+        let assignee = req.assignee.map(|a| if a.is_empty() { None } else { Some(a) });
+
+        let cmd = board_app::UpdateCardCommand {
+            title: req.title,
+            description: req.description.map(Some),
+            priority,
+            status,
+            assignee,
+        };
+
+        let card = self
+            .card_service
+            .update_card(card_id, cmd, "mcp-agent".to_string())
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        let summary = CardSummary {
+            id: card.id.to_string(),
+            title: card.title,
+            column_id: card.column_id.to_string(),
+            priority: card.priority.to_string(),
+            status: card.status.to_string(),
+            assignee: card.assignee,
+        };
+
+        let json = serde_json::to_string_pretty(&summary)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        Ok(CallToolResult::success(vec![Content::text(format!(
+            "Updated card:\n{}",
+            json
+        ))]))
+    }
+
+    #[tool(description = "Move a card to a different column")]
+    async fn move_card(
+        &self,
+        Parameters(req): Parameters<MoveCardRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let card_id: Id = req
+            .card_id
+            .parse()
+            .map_err(|e| McpError::invalid_params(format!("Invalid card_id: {}", e), None))?;
+
+        let to_column_id: Id = req
+            .to_column_id
+            .parse()
+            .map_err(|e| McpError::invalid_params(format!("Invalid to_column_id: {}", e), None))?;
+
+        self.card_service
+            .move_card(
+                card_id,
+                to_column_id,
+                req.position.unwrap_or(0),
+                "mcp-agent".to_string(),
+            )
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        Ok(CallToolResult::success(vec![Content::text(format!(
+            "Moved card {} to column {}",
+            card_id, to_column_id
+        ))]))
+    }
+
+    #[tool(description = "List all cards on a board")]
+    async fn list_cards(
+        &self,
+        Parameters(req): Parameters<ListCardsRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let board_id: Id = req
+            .board_id
+            .parse()
+            .map_err(|e| McpError::invalid_params(format!("Invalid board_id: {}", e), None))?;
+
+        let cards = self
+            .card_service
+            .list_by_board(board_id)
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        let summaries: Vec<CardSummary> = cards
+            .into_iter()
+            .map(|c| CardSummary {
+                id: c.id.to_string(),
+                title: c.title,
+                column_id: c.column_id.to_string(),
+                priority: c.priority.to_string(),
+                status: c.status.to_string(),
+                assignee: c.assignee,
+            })
+            .collect();
+
+        let json = serde_json::to_string_pretty(&summaries)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(description = "Add a comment to a card")]
+    async fn add_comment(
+        &self,
+        Parameters(req): Parameters<AddCommentRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let card_id: Id = req
+            .card_id
+            .parse()
+            .map_err(|e| McpError::invalid_params(format!("Invalid card_id: {}", e), None))?;
+
+        let author = req.author.unwrap_or_else(|| "mcp-agent".to_string());
+
+        let comment = self
+            .card_service
+            .add_comment(card_id, author.clone(), req.content.clone())
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        #[derive(Serialize)]
+        struct CommentSummary {
+            id: String,
+            card_id: String,
+            author: String,
+            content: String,
+            created_at: String,
+        }
+
+        let summary = CommentSummary {
+            id: comment.id.to_string(),
+            card_id: comment.card_id.to_string(),
+            author: comment.author,
+            content: comment.content,
+            created_at: comment.created_at.to_rfc3339(),
+        };
+
+        let json = serde_json::to_string_pretty(&summary)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        Ok(CallToolResult::success(vec![Content::text(format!(
+            "Added comment:\n{}",
+            json
+        ))]))
+    }
+}
+
+// ============================================================================
+// ServerHandler implementation
+// ============================================================================
+
+#[tool_handler]
+impl ServerHandler for BoardMcpServer {
+    fn get_info(&self) -> ServerInfo {
+        ServerInfo {
+            instructions: Some(
+                "Kanban board server for planning and tracking work items. \
+                 Use list_boards to see available boards, get_board to view \
+                 a board's columns and cards, create_card to add new work items, \
+                 and move_card to transition cards between columns."
+                    .to_string(),
+            ),
+            capabilities: ServerCapabilities::builder().enable_tools().build(),
+            ..Default::default()
+        }
+    }
+}
