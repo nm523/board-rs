@@ -1,0 +1,16 @@
+[package]
+name = "board-sqlite"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+board-domain.workspace = true
+board-app.workspace = true
+sqlx.workspace = true
+async-trait.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+serde_json.workspace = true

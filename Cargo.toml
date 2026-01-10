@@ -1,0 +1,51 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/board-domain",
+    "crates/board-app",
+    "crates/board-sqlite",
+    "crates/board-tui",
+    "crates/board-mcp",
+    "crates/board-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["Niall McConville"]
+license = "MIT"
+repository = "https://github.com/niallmcconville/board-rs"
+
+[workspace.dependencies]
+# Domain
+uuid = { version = "1.11", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2.0"
+
+# Async
+tokio = { version = "1.42", features = ["full"] }
+async-trait = "0.1"
+
+# Database
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "uuid", "chrono"] }
+
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# TUI
+ratatui = "0.29"
+crossterm = "0.28"
+
+# MCP
+rmcp = { version = "0.1", features = ["server"] }
+
+# CLI
+clap = { version = "4.5", features = ["derive"] }
+
+# Internal crates
+board-domain = { path = "crates/board-domain" }
+board-app = { path = "crates/board-app" }
+board-sqlite = { path = "crates/board-sqlite" }
+board-tui = { path = "crates/board-tui" }
+board-mcp = { path = "crates/board-mcp" }

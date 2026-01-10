@@ -1,0 +1,13 @@
+[package]
+name = "board-tui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+board-domain.workspace = true
+board-app.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+tokio.workspace = true

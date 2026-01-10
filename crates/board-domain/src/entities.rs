@@ -1,0 +1,328 @@
+//! Core domain entities for the Kanban board.
+//!
+//! These types are pure domain objects with no external dependencies
+//! beyond basic utilities (uuid, chrono, serde).
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// Unique identifier for all entities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Id(Uuid);
+
+impl Id {
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
+
+    pub fn from_uuid(uuid: Uuid) -> Self {
+        Self(uuid)
+    }
+
+    pub fn as_uuid(&self) -> &Uuid {
+        &self.0
+    }
+}
+
+impl Default for Id {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Display for Id {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::str::FromStr for Id {
+    type Err = uuid::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(Self(Uuid::parse_str(s)?))
+    }
+}
+
+/// A Kanban board containing columns and cards.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Board {
+    pub id: Id,
+    pub name: String,
+    pub description: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl Board {
+    pub fn new(name: impl Into<String>, description: Option<String>) -> Self {
+        let now = Utc::now();
+        Self {
+            id: Id::new(),
+            name: name.into(),
+            description,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+}
+
+/// A column (lane) within a board.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Column {
+    pub id: Id,
+    pub board_id: Id,
+    pub name: String,
+    pub position: i32,
+    pub wip_limit: Option<u32>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl Column {
+    pub fn new(board_id: Id, name: impl Into<String>, position: i32) -> Self {
+        Self {
+            id: Id::new(),
+            board_id,
+            name: name.into(),
+            position,
+            wip_limit: None,
+            created_at: Utc::now(),
+        }
+    }
+}
+
+/// Priority levels for cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    Low,
+    #[default]
+    Medium,
+    High,
+    Critical,
+}
+
+impl std::fmt::Display for Priority {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Priority::Low => write!(f, "low"),
+            Priority::Medium => write!(f, "medium"),
+            Priority::High => write!(f, "high"),
+            Priority::Critical => write!(f, "critical"),
+        }
+    }
+}
+
+impl std::str::FromStr for Priority {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_lowercase().as_str() {
+            "low" => Ok(Priority::Low),
+            "medium" => Ok(Priority::Medium),
+            "high" => Ok(Priority::High),
+            "critical" => Ok(Priority::Critical),
+            _ => Err(format!("unknown priority: {}", s)),
+        }
+    }
+}
+
+/// Status of a card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CardStatus {
+    #[default]
+    Active,
+    Blocked,
+    Completed,
+    Archived,
+}
+
+impl std::fmt::Display for CardStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CardStatus::Active => write!(f, "active"),
+            CardStatus::Blocked => write!(f, "blocked"),
+            CardStatus::Completed => write!(f, "completed"),
+            CardStatus::Archived => write!(f, "archived"),
+        }
+    }
+}
+
+impl std::str::FromStr for CardStatus {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_lowercase().as_str() {
+            "active" => Ok(CardStatus::Active),
+            "blocked" => Ok(CardStatus::Blocked),
+            "completed" => Ok(CardStatus::Completed),
+            "archived" => Ok(CardStatus::Archived),
+            _ => Err(format!("unknown status: {}", s)),
+        }
+    }
+}
+
+/// A card (work item) on the board.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Card {
+    pub id: Id,
+    pub column_id: Id,
+    pub title: String,
+    pub description: Option<String>,
+    pub position: i32,
+    pub priority: Priority,
+    pub status: CardStatus,
+    pub assignee: Option<String>,
+    pub due_date: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl Card {
+    pub fn new(column_id: Id, title: impl Into<String>) -> Self {
+        let now = Utc::now();
+        Self {
+            id: Id::new(),
+            column_id,
+            title: title.into(),
+            description: None,
+            position: 0,
+            priority: Priority::default(),
+            status: CardStatus::default(),
+            assignee: None,
+            due_date: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    pub fn with_priority(mut self, priority: Priority) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    pub fn with_assignee(mut self, assignee: impl Into<String>) -> Self {
+        self.assignee = Some(assignee.into());
+        self
+    }
+}
+
+/// Labels for categorizing cards.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Label {
+    pub id: Id,
+    pub board_id: Id,
+    pub name: String,
+    pub color: String,
+}
+
+impl Label {
+    pub fn new(board_id: Id, name: impl Into<String>, color: impl Into<String>) -> Self {
+        Self {
+            id: Id::new(),
+            board_id,
+            name: name.into(),
+            color: color.into(),
+        }
+    }
+}
+
+/// A comment on a card.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Comment {
+    pub id: Id,
+    pub card_id: Id,
+    pub author: String,
+    pub content: String,
+    pub created_at: DateTime<Utc>,
+}
+
+impl Comment {
+    pub fn new(card_id: Id, author: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            id: Id::new(),
+            card_id,
+            author: author.into(),
+            content: content.into(),
+            created_at: Utc::now(),
+        }
+    }
+}
+
+/// Types of activity that can occur on a card.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ActivityAction {
+    Created,
+    Updated,
+    Moved {
+        from_column: Id,
+        to_column: Id,
+    },
+    Commented,
+    LabelAdded {
+        label_id: Id,
+    },
+    LabelRemoved {
+        label_id: Id,
+    },
+    AssigneeChanged {
+        old_assignee: Option<String>,
+        new_assignee: Option<String>,
+    },
+    StatusChanged {
+        old_status: CardStatus,
+        new_status: CardStatus,
+    },
+}
+
+/// Activity log entry for a card.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Activity {
+    pub id: Id,
+    pub card_id: Id,
+    pub actor: String,
+    pub action: ActivityAction,
+    pub created_at: DateTime<Utc>,
+}
+
+impl Activity {
+    pub fn new(card_id: Id, actor: impl Into<String>, action: ActivityAction) -> Self {
+        Self {
+            id: Id::new(),
+            card_id,
+            actor: actor.into(),
+            action,
+            created_at: Utc::now(),
+        }
+    }
+}
+
+/// A checklist item within a card.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChecklistItem {
+    pub id: Id,
+    pub card_id: Id,
+    pub content: String,
+    pub completed: bool,
+    pub position: i32,
+}
+
+impl ChecklistItem {
+    pub fn new(card_id: Id, content: impl Into<String>, position: i32) -> Self {
+        Self {
+            id: Id::new(),
+            card_id,
+            content: content.into(),
+            completed: false,
+            position,
+        }
+    }
+}

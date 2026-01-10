@@ -1,0 +1,17 @@
+[package]
+name = "board-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "board"
+path = "src/main.rs"
+
+[dependencies]
+board-domain.workspace = true
+board-app.workspace = true
+board-sqlite.workspace = true
+clap.workspace = true
+tokio.workspace = true
