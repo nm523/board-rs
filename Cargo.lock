@@ -141,6 +141,7 @@ dependencies = [
  "board-domain",
  "board-mcp",
  "board-sqlite",
+ "board-tui",
  "clap",
  "dirs-next",
  "rmcp",

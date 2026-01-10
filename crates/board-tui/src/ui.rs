@@ -1,0 +1,432 @@
+//! UI rendering functions using ratatui.
+
+use crate::app::{App, AppMode, InputField};
+use board_domain::Priority;
+use ratatui::{
+    layout::{Constraint, Direction, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap},
+    Frame,
+};
+
+/// Main render function.
+pub fn render(frame: &mut Frame, app: &App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3), // Header
+            Constraint::Min(0),    // Main content
+            Constraint::Length(3), // Footer
+        ])
+        .split(frame.area());
+
+    render_header(frame, app, chunks[0]);
+
+    match app.mode {
+        AppMode::BoardSelect => render_board_select(frame, app, chunks[1]),
+        _ => render_board(frame, app, chunks[1]),
+    }
+
+    render_footer(frame, app, chunks[2]);
+
+    // Render overlays
+    match app.mode {
+        AppMode::CardDetail => render_card_detail(frame, app),
+        AppMode::CreateCard => render_create_card(frame, app),
+        AppMode::MoveCard => render_move_card(frame, app),
+        AppMode::Confirm => render_confirm(frame, app),
+        _ => {}
+    }
+}
+
+fn render_header(frame: &mut Frame, app: &App, area: Rect) {
+    let title = match &app.board_view {
+        Some(view) => format!(" {} ", view.board.name),
+        None => " board-rs ".to_string(),
+    };
+
+    let mode_str = match app.mode {
+        AppMode::Normal => "NORMAL",
+        AppMode::CardDetail => "DETAIL",
+        AppMode::CreateCard => "CREATE",
+        AppMode::MoveCard => "MOVE",
+        AppMode::BoardSelect => "SELECT BOARD",
+        AppMode::Confirm => "CONFIRM",
+    };
+
+    let auto_refresh_indicator = if app.auto_refresh {
+        Span::styled(" [auto]", Style::default().fg(Color::Green))
+    } else {
+        Span::styled(" [manual]", Style::default().fg(Color::DarkGray))
+    };
+
+    let header = Paragraph::new(Line::from(vec![
+        Span::styled(title, Style::default().add_modifier(Modifier::BOLD)),
+        Span::raw(" | "),
+        Span::styled(mode_str, Style::default().fg(Color::Yellow)),
+        auto_refresh_indicator,
+    ]))
+    .block(Block::default().borders(Borders::ALL));
+
+    frame.render_widget(header, area);
+}
+
+fn render_board(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(view) = &app.board_view else {
+        let empty = Paragraph::new("No board loaded. Press 'b' to select a board.")
+            .block(Block::default().borders(Borders::ALL));
+        frame.render_widget(empty, area);
+        return;
+    };
+
+    if view.columns.is_empty() {
+        let empty = Paragraph::new("No columns in this board.")
+            .block(Block::default().borders(Borders::ALL));
+        frame.render_widget(empty, area);
+        return;
+    }
+
+    // Create equal-width columns
+    let column_constraints: Vec<Constraint> = view
+        .columns
+        .iter()
+        .map(|_| Constraint::Ratio(1, view.columns.len() as u32))
+        .collect();
+
+    let column_areas = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints(column_constraints)
+        .split(area);
+
+    for (idx, column) in view.columns.iter().enumerate() {
+        let is_selected_column = idx == app.selected_column;
+
+        // Get cards for this column
+        let cards_in_column: Vec<_> = view
+            .cards
+            .iter()
+            .filter(|c| c.column_id == column.id)
+            .collect();
+
+        let items: Vec<ListItem> = cards_in_column
+            .iter()
+            .enumerate()
+            .map(|(card_idx, card)| {
+                let is_selected = is_selected_column && card_idx == app.selected_card;
+                let priority_indicator = match card.priority {
+                    Priority::Critical => Span::styled("!!! ", Style::default().fg(Color::Red)),
+                    Priority::High => Span::styled("!!  ", Style::default().fg(Color::Yellow)),
+                    Priority::Medium => Span::styled("!   ", Style::default().fg(Color::Blue)),
+                    Priority::Low => Span::styled("    ", Style::default().fg(Color::Gray)),
+                };
+
+                let title_style = if is_selected {
+                    Style::default()
+                        .fg(Color::Black)
+                        .bg(Color::White)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                };
+
+                let title = truncate(&card.title, column_areas[idx].width as usize - 8);
+                ListItem::new(Line::from(vec![
+                    priority_indicator,
+                    Span::styled(title, title_style),
+                ]))
+            })
+            .collect();
+
+        let column_style = if is_selected_column {
+            Style::default().fg(Color::Cyan)
+        } else {
+            Style::default()
+        };
+
+        let column_title = format!(" {} ({}) ", column.name, cards_in_column.len());
+        let list = List::new(items).block(
+            Block::default()
+                .title(column_title)
+                .borders(Borders::ALL)
+                .border_style(column_style),
+        );
+
+        frame.render_widget(list, column_areas[idx]);
+    }
+}
+
+fn render_board_select(frame: &mut Frame, app: &App, area: Rect) {
+    if app.boards.is_empty() {
+        let empty = Paragraph::new("No boards found. Create one using the CLI:\n\n  board board create <name>")
+            .block(Block::default().title(" Select Board ").borders(Borders::ALL));
+        frame.render_widget(empty, area);
+        return;
+    }
+
+    let items: Vec<ListItem> = app
+        .boards
+        .iter()
+        .enumerate()
+        .map(|(idx, board)| {
+            let style = if idx == app.selected_board {
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::White)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            ListItem::new(Line::from(Span::styled(&board.name, style)))
+        })
+        .collect();
+
+    let list = List::new(items).block(
+        Block::default()
+            .title(" Select Board ")
+            .borders(Borders::ALL),
+    );
+
+    frame.render_widget(list, area);
+}
+
+fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
+    let help_text = match app.mode {
+        AppMode::Normal => "hjkl: navigate | Enter: details | n: new | m: move | d: delete | a: auto-refresh | q: quit",
+        AppMode::CardDetail => "q/Esc: back",
+        AppMode::CreateCard => "Tab: next field | Enter: create | Esc: cancel",
+        AppMode::MoveCard => "h/l: select column | Enter: move | Esc: cancel",
+        AppMode::BoardSelect => "j/k: select | Enter: open | q: quit",
+        AppMode::Confirm => "y: confirm | n/Esc: cancel",
+    };
+
+    let message = app.message.as_deref().unwrap_or(help_text);
+    let style = if app.message.is_some() {
+        Style::default().fg(Color::Yellow)
+    } else {
+        Style::default().fg(Color::Gray)
+    };
+
+    let footer = Paragraph::new(message)
+        .style(style)
+        .block(Block::default().borders(Borders::ALL));
+
+    frame.render_widget(footer, area);
+}
+
+fn render_card_detail(frame: &mut Frame, app: &App) {
+    let Some(card) = app.selected_card_data() else {
+        return;
+    };
+
+    let area = centered_rect(60, 60, frame.area());
+    frame.render_widget(Clear, area);
+
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled("Title: ", Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw(&card.title),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("Priority: ", Style::default().add_modifier(Modifier::BOLD)),
+            Span::styled(
+                card.priority.to_string(),
+                Style::default().fg(priority_color(card.priority)),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("Status: ", Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw(card.status.to_string()),
+        ]),
+    ];
+
+    if let Some(assignee) = &card.assignee {
+        lines.push(Line::from(vec![
+            Span::styled("Assignee: ", Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw(assignee),
+        ]));
+    }
+
+    lines.push(Line::from(""));
+
+    if let Some(desc) = &card.description {
+        lines.push(Line::from(Span::styled(
+            "Description:",
+            Style::default().add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(desc.as_str()));
+    }
+
+    lines.push(Line::from(""));
+    lines.push(Line::from(vec![
+        Span::styled("Created: ", Style::default().fg(Color::Gray)),
+        Span::raw(card.created_at.format("%Y-%m-%d %H:%M").to_string()),
+    ]));
+    lines.push(Line::from(vec![
+        Span::styled("Updated: ", Style::default().fg(Color::Gray)),
+        Span::raw(card.updated_at.format("%Y-%m-%d %H:%M").to_string()),
+    ]));
+
+    let paragraph = Paragraph::new(lines)
+        .wrap(Wrap { trim: true })
+        .block(
+            Block::default()
+                .title(" Card Details ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Cyan)),
+        );
+
+    frame.render_widget(paragraph, area);
+}
+
+fn render_create_card(frame: &mut Frame, app: &App) {
+    let area = centered_rect(50, 40, frame.area());
+    frame.render_widget(Clear, area);
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .margin(1)
+        .constraints([
+            Constraint::Length(3), // Title
+            Constraint::Length(3), // Description
+            Constraint::Length(3), // Priority
+            Constraint::Min(0),    // Spacer
+        ])
+        .split(area);
+
+    let block = Block::default()
+        .title(" New Card ")
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Green));
+    frame.render_widget(block, area);
+
+    // Title input
+    let title_style = if app.input_field == InputField::Title {
+        Style::default().fg(Color::Yellow)
+    } else {
+        Style::default()
+    };
+    let title_input = Paragraph::new(app.input_buffer.as_str())
+        .block(Block::default().title("Title").borders(Borders::ALL).border_style(title_style));
+    frame.render_widget(title_input, chunks[0]);
+
+    // Description input
+    let desc_style = if app.input_field == InputField::Description {
+        Style::default().fg(Color::Yellow)
+    } else {
+        Style::default()
+    };
+    let desc_input = Paragraph::new(app.description_buffer.as_str())
+        .block(Block::default().title("Description (optional)").borders(Borders::ALL).border_style(desc_style));
+    frame.render_widget(desc_input, chunks[1]);
+
+    // Priority selector
+    let priority_style = if app.input_field == InputField::Priority {
+        Style::default().fg(Color::Yellow)
+    } else {
+        Style::default()
+    };
+    let priority_text = format!("< {} >", app.priority_selection);
+    let priority_input = Paragraph::new(priority_text)
+        .block(Block::default().title("Priority (Space to cycle)").borders(Borders::ALL).border_style(priority_style));
+    frame.render_widget(priority_input, chunks[2]);
+}
+
+fn render_move_card(frame: &mut Frame, app: &App) {
+    let Some(view) = &app.board_view else {
+        return;
+    };
+
+    let area = centered_rect(60, 30, frame.area());
+    frame.render_widget(Clear, area);
+
+    let items: Vec<ListItem> = view
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(idx, col)| {
+            let style = if idx == app.selected_column {
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::White)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            ListItem::new(Line::from(Span::styled(&col.name, style)))
+        })
+        .collect();
+
+    let list = List::new(items).block(
+        Block::default()
+            .title(" Move to Column ")
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::Magenta)),
+    );
+
+    frame.render_widget(list, area);
+}
+
+fn render_confirm(frame: &mut Frame, app: &App) {
+    let area = centered_rect(40, 20, frame.area());
+    frame.render_widget(Clear, area);
+
+    let message = match &app.pending_action {
+        Some(crate::app::PendingAction::DeleteCard(_)) => "Delete this card?",
+        None => "Confirm action?",
+    };
+
+    let paragraph = Paragraph::new(vec![
+        Line::from(""),
+        Line::from(Span::styled(message, Style::default().add_modifier(Modifier::BOLD))),
+        Line::from(""),
+        Line::from("Press 'y' to confirm, 'n' or Esc to cancel"),
+    ])
+    .block(
+        Block::default()
+            .title(" Confirm ")
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::Red)),
+    );
+
+    frame.render_widget(paragraph, area);
+}
+
+/// Create a centered rectangle.
+fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
+    let popup_layout = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage((100 - percent_y) / 2),
+            Constraint::Percentage(percent_y),
+            Constraint::Percentage((100 - percent_y) / 2),
+        ])
+        .split(area);
+
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(popup_layout[1])[1]
+}
+
+fn priority_color(priority: Priority) -> Color {
+    match priority {
+        Priority::Critical => Color::Red,
+        Priority::High => Color::Yellow,
+        Priority::Medium => Color::Blue,
+        Priority::Low => Color::Gray,
+    }
+}
+
+fn truncate(s: &str, max_len: usize) -> String {
+    if s.len() > max_len {
+        format!("{}...", &s[..max_len.saturating_sub(3)])
+    } else {
+        s.to_string()
+    }
+}

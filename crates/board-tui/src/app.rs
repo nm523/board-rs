@@ -1,0 +1,424 @@
+//! Application state and logic for the TUI.
+
+use board_app::{BoardService, BoardView, CardService, ColumnService, CreateCardCommand};
+use board_domain::{Card, Column, Id, Priority, UnitOfWork};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Application mode determines the current view/interaction state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppMode {
+    /// Normal board navigation
+    Normal,
+    /// Viewing card details
+    CardDetail,
+    /// Creating a new card
+    CreateCard,
+    /// Selecting target column for move
+    MoveCard,
+    /// Selecting which board to view
+    BoardSelect,
+    /// Confirmation dialog
+    Confirm,
+}
+
+/// Input field being edited in create mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputField {
+    Title,
+    Description,
+    Priority,
+}
+
+/// Application state.
+pub struct App {
+    /// Current board data
+    pub board_view: Option<BoardView>,
+    /// Index of selected column
+    pub selected_column: usize,
+    /// Index of selected card within column
+    pub selected_card: usize,
+    /// Current application mode
+    pub mode: AppMode,
+    /// Previous mode (for returning from dialogs)
+    pub previous_mode: AppMode,
+    /// Input buffer for text entry
+    pub input_buffer: String,
+    /// Current input field in create mode
+    pub input_field: InputField,
+    /// Description buffer for card creation
+    pub description_buffer: String,
+    /// Priority selection for card creation
+    pub priority_selection: Priority,
+    /// Status/error message to display
+    pub message: Option<String>,
+    /// Whether the app should quit
+    pub should_quit: bool,
+    /// Confirmation action pending
+    pub pending_action: Option<PendingAction>,
+    /// Available boards for selection
+    pub boards: Vec<board_domain::Board>,
+    /// Selected board index in board select mode
+    pub selected_board: usize,
+    /// Auto-refresh enabled
+    pub auto_refresh: bool,
+    /// Auto-refresh interval
+    pub refresh_interval: Duration,
+    /// Last refresh time
+    pub last_refresh: Instant,
+
+    // Services
+    board_service: BoardService,
+    card_service: CardService,
+    #[allow(dead_code)]
+    column_service: ColumnService,
+}
+
+/// Actions that need confirmation.
+#[derive(Debug, Clone)]
+pub enum PendingAction {
+    DeleteCard(Id),
+}
+
+impl App {
+    /// Create a new App instance with the given unit of work.
+    pub fn new(uow: Arc<dyn UnitOfWork>) -> Self {
+        Self {
+            board_view: None,
+            selected_column: 0,
+            selected_card: 0,
+            mode: AppMode::BoardSelect,
+            previous_mode: AppMode::Normal,
+            input_buffer: String::new(),
+            input_field: InputField::Title,
+            description_buffer: String::new(),
+            priority_selection: Priority::Medium,
+            message: None,
+            should_quit: false,
+            pending_action: None,
+            boards: Vec::new(),
+            selected_board: 0,
+            auto_refresh: true,
+            refresh_interval: Duration::from_secs(3),
+            last_refresh: Instant::now(),
+            board_service: BoardService::new(uow.clone()),
+            card_service: CardService::new(uow.clone()),
+            column_service: ColumnService::new(uow),
+        }
+    }
+
+    /// Toggle auto-refresh on/off.
+    pub fn toggle_auto_refresh(&mut self) {
+        self.auto_refresh = !self.auto_refresh;
+        self.message = Some(format!(
+            "Auto-refresh: {}",
+            if self.auto_refresh { "ON" } else { "OFF" }
+        ));
+    }
+
+    /// Check if auto-refresh is due.
+    pub fn should_auto_refresh(&self) -> bool {
+        self.auto_refresh
+            && self.mode == AppMode::Normal
+            && self.last_refresh.elapsed() >= self.refresh_interval
+    }
+
+    /// Mark refresh as done.
+    pub fn mark_refreshed(&mut self) {
+        self.last_refresh = Instant::now();
+    }
+
+    /// Load a board by ID.
+    pub async fn load_board(&mut self, board_id: Id) -> Result<(), String> {
+        match self.board_service.get_board_full(board_id).await {
+            Ok(Some(view)) => {
+                self.board_view = Some(view);
+                self.selected_column = 0;
+                self.selected_card = 0;
+                self.mode = AppMode::Normal;
+                self.message = None;
+                Ok(())
+            }
+            Ok(None) => Err(format!("Board not found: {}", board_id)),
+            Err(e) => Err(format!("Failed to load board: {}", e)),
+        }
+    }
+
+    /// Refresh the current board.
+    pub async fn refresh_board(&mut self) -> Result<(), String> {
+        if let Some(view) = &self.board_view {
+            let board_id = view.board.id;
+            self.load_board(board_id).await
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Load available boards list.
+    pub async fn load_boards(&mut self) -> Result<(), String> {
+        match self.board_service.list_boards().await {
+            Ok(boards) => {
+                self.boards = boards;
+                self.selected_board = 0;
+                Ok(())
+            }
+            Err(e) => Err(format!("Failed to load boards: {}", e)),
+        }
+    }
+
+    /// Get cards in the currently selected column.
+    pub fn cards_in_selected_column(&self) -> Vec<&Card> {
+        let Some(view) = &self.board_view else {
+            return Vec::new();
+        };
+
+        let Some(column) = view.columns.get(self.selected_column) else {
+            return Vec::new();
+        };
+
+        view.cards
+            .iter()
+            .filter(|c| c.column_id == column.id)
+            .collect()
+    }
+
+    /// Get the currently selected column.
+    pub fn selected_column_data(&self) -> Option<&Column> {
+        self.board_view
+            .as_ref()
+            .and_then(|v| v.columns.get(self.selected_column))
+    }
+
+    /// Get the currently selected card.
+    pub fn selected_card_data(&self) -> Option<&Card> {
+        let cards = self.cards_in_selected_column();
+        cards.get(self.selected_card).copied()
+    }
+
+    /// Move selection left (previous column).
+    pub fn move_left(&mut self) {
+        if self.selected_column > 0 {
+            self.selected_column -= 1;
+            self.clamp_card_selection();
+        }
+    }
+
+    /// Move selection right (next column).
+    pub fn move_right(&mut self) {
+        if let Some(view) = &self.board_view {
+            if self.selected_column < view.columns.len().saturating_sub(1) {
+                self.selected_column += 1;
+                self.clamp_card_selection();
+            }
+        }
+    }
+
+    /// Move selection up (previous card).
+    pub fn move_up(&mut self) {
+        if self.selected_card > 0 {
+            self.selected_card -= 1;
+        }
+    }
+
+    /// Move selection down (next card).
+    pub fn move_down(&mut self) {
+        let cards = self.cards_in_selected_column();
+        if self.selected_card < cards.len().saturating_sub(1) {
+            self.selected_card += 1;
+        }
+    }
+
+    /// Ensure card selection is within bounds.
+    fn clamp_card_selection(&mut self) {
+        let cards = self.cards_in_selected_column();
+        if cards.is_empty() {
+            self.selected_card = 0;
+        } else if self.selected_card >= cards.len() {
+            self.selected_card = cards.len() - 1;
+        }
+    }
+
+    /// Enter card detail mode.
+    pub fn enter_card_detail(&mut self) {
+        if self.selected_card_data().is_some() {
+            self.previous_mode = self.mode;
+            self.mode = AppMode::CardDetail;
+        }
+    }
+
+    /// Enter card creation mode.
+    pub fn enter_create_card(&mut self) {
+        self.previous_mode = self.mode;
+        self.mode = AppMode::CreateCard;
+        self.input_buffer.clear();
+        self.description_buffer.clear();
+        self.priority_selection = Priority::Medium;
+        self.input_field = InputField::Title;
+    }
+
+    /// Enter move card mode.
+    pub fn enter_move_card(&mut self) {
+        if self.selected_card_data().is_some() {
+            self.previous_mode = self.mode;
+            self.mode = AppMode::MoveCard;
+        }
+    }
+
+    /// Request card deletion (with confirmation).
+    pub fn request_delete_card(&mut self) {
+        if let Some(card) = self.selected_card_data() {
+            self.pending_action = Some(PendingAction::DeleteCard(card.id));
+            self.previous_mode = self.mode;
+            self.mode = AppMode::Confirm;
+        }
+    }
+
+    /// Return to previous mode.
+    pub fn go_back(&mut self) {
+        self.mode = self.previous_mode;
+        self.pending_action = None;
+    }
+
+    /// Create a new card with current input.
+    pub async fn create_card(&mut self) -> Result<(), String> {
+        let title = self.input_buffer.trim().to_string();
+        if title.is_empty() {
+            return Err("Title cannot be empty".to_string());
+        }
+
+        let column = self
+            .selected_column_data()
+            .ok_or("No column selected")?;
+        let column_id = column.id;
+
+        let cmd = CreateCardCommand {
+            column_id,
+            title,
+            description: if self.description_buffer.is_empty() {
+                None
+            } else {
+                Some(self.description_buffer.clone())
+            },
+            priority: Some(self.priority_selection),
+            assignee: None,
+            actor: "tui".to_string(),
+        };
+
+        match self.card_service.create_card(cmd).await {
+            Ok(card) => {
+                self.message = Some(format!("Created card: {}", card.title));
+                self.input_buffer.clear();
+                self.description_buffer.clear();
+                self.mode = AppMode::Normal;
+                self.refresh_board().await?;
+                Ok(())
+            }
+            Err(e) => Err(format!("Failed to create card: {}", e)),
+        }
+    }
+
+    /// Move the selected card to the target column.
+    pub async fn move_card_to_column(&mut self, target_column_idx: usize) -> Result<(), String> {
+        let card = self
+            .selected_card_data()
+            .ok_or("No card selected")?;
+        let card_id = card.id;
+
+        let view = self.board_view.as_ref().ok_or("No board loaded")?;
+        let target_column = view
+            .columns
+            .get(target_column_idx)
+            .ok_or("Invalid column")?;
+        let target_column_id = target_column.id;
+
+        match self
+            .card_service
+            .move_card(card_id, target_column_id, 0, "tui".to_string())
+            .await
+        {
+            Ok(()) => {
+                self.message = Some("Card moved".to_string());
+                self.mode = AppMode::Normal;
+                self.selected_column = target_column_idx;
+                self.refresh_board().await?;
+                Ok(())
+            }
+            Err(e) => Err(format!("Failed to move card: {}", e)),
+        }
+    }
+
+    /// Execute the pending confirmed action.
+    pub async fn execute_confirmed_action(&mut self) -> Result<(), String> {
+        let action = self.pending_action.take();
+        match action {
+            Some(PendingAction::DeleteCard(card_id)) => {
+                match self.card_service.delete_card(card_id).await {
+                    Ok(()) => {
+                        self.message = Some("Card deleted".to_string());
+                        self.mode = AppMode::Normal;
+                        self.refresh_board().await?;
+                        Ok(())
+                    }
+                    Err(e) => Err(format!("Failed to delete card: {}", e)),
+                }
+            }
+            None => {
+                self.mode = AppMode::Normal;
+                Ok(())
+            }
+        }
+    }
+
+    /// Cycle priority selection forward.
+    pub fn cycle_priority(&mut self) {
+        self.priority_selection = match self.priority_selection {
+            Priority::Low => Priority::Medium,
+            Priority::Medium => Priority::High,
+            Priority::High => Priority::Critical,
+            Priority::Critical => Priority::Low,
+        };
+    }
+
+    /// Move to next input field in create mode.
+    pub fn next_input_field(&mut self) {
+        self.input_field = match self.input_field {
+            InputField::Title => InputField::Description,
+            InputField::Description => InputField::Priority,
+            InputField::Priority => InputField::Title,
+        };
+    }
+
+    /// Move board selection up.
+    pub fn board_select_up(&mut self) {
+        if self.selected_board > 0 {
+            self.selected_board -= 1;
+        }
+    }
+
+    /// Move board selection down.
+    pub fn board_select_down(&mut self) {
+        if self.selected_board < self.boards.len().saturating_sub(1) {
+            self.selected_board += 1;
+        }
+    }
+
+    /// Select the currently highlighted board.
+    pub async fn select_board(&mut self) -> Result<(), String> {
+        if let Some(board) = self.boards.get(self.selected_board) {
+            let board_id = board.id;
+            self.load_board(board_id).await
+        } else {
+            Err("No board selected".to_string())
+        }
+    }
+
+    /// Set an error message.
+    pub fn set_error(&mut self, msg: String) {
+        self.message = Some(msg);
+    }
+
+    /// Clear the current message.
+    pub fn clear_message(&mut self) {
+        self.message = None;
+    }
+}

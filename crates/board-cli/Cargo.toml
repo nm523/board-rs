@@ -18,6 +18,7 @@ board-domain.workspace = true
 board-app.workspace = true
 board-sqlite.workspace = true
 board-mcp.workspace = true
+board-tui.workspace = true
 clap.workspace = true
 tokio.workspace = true
 rmcp.workspace = true

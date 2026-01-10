@@ -7,13 +7,30 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+fn default_database_path() -> PathBuf {
+    // Check for BOARD_DATABASE environment variable
+    if let Ok(path) = std::env::var("BOARD_DATABASE") {
+        return PathBuf::from(path);
+    }
+
+    // Default to ~/.board-rs/board.db
+    if let Some(home) = dirs_next::home_dir() {
+        let board_dir = home.join(".board-rs");
+        std::fs::create_dir_all(&board_dir).ok();
+        return board_dir.join("board.db");
+    }
+
+    // Fallback to current directory
+    PathBuf::from("board.db")
+}
+
 #[derive(Parser)]
 #[command(name = "board")]
 #[command(about = "A local Kanban board for LLM agent coordination", long_about = None)]
 struct Cli {
-    /// Path to the database file
-    #[arg(short, long, default_value = "board.db")]
-    database: PathBuf,
+    /// Path to the database file (defaults to ~/.board-rs/board.db)
+    #[arg(short, long)]
+    database: Option<PathBuf>,
 
     #[command(subcommand)]
     command: Commands,
@@ -21,6 +38,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Launch the terminal UI
+    Tui,
     /// Board management commands
     Board {
         #[command(subcommand)]
@@ -125,7 +144,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
     // Initialize database
-    let pool = init_database(&cli.database).await?;
+    let db_path = cli.database.unwrap_or_else(default_database_path);
+    let pool = init_database(&db_path).await?;
     let uow = Arc::new(SqliteUnitOfWork::new(pool));
 
     // Create services
@@ -134,6 +154,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let column_service = ColumnService::new(uow.clone());
 
     match cli.command {
+        Commands::Tui => {
+            board_tui::run(uow).await?;
+        }
         Commands::Board { action } => match action {
             BoardCommands::Create { name, description } => {
                 let board = board_service.create_board(name, description).await?;

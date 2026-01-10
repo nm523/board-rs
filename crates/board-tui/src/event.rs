@@ -1,0 +1,172 @@
+//! Keyboard event handling.
+
+use crate::app::{App, AppMode, InputField};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+/// Result of handling an event.
+pub enum EventResult {
+    /// Continue running
+    Continue,
+    /// Need to run an async action
+    AsyncAction(AsyncAction),
+}
+
+/// Async actions to be executed by the run loop.
+pub enum AsyncAction {
+    LoadBoards,
+    SelectBoard,
+    CreateCard,
+    MoveCard(usize),
+    ConfirmAction,
+    RefreshBoard,
+}
+
+/// Handle a key event based on current mode.
+pub fn handle_key(app: &mut App, key: KeyEvent) -> EventResult {
+    // Global quit on Ctrl+C
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        app.should_quit = true;
+        return EventResult::Continue;
+    }
+
+    match app.mode {
+        AppMode::Normal => handle_normal_mode(app, key),
+        AppMode::CardDetail => handle_card_detail_mode(app, key),
+        AppMode::CreateCard => handle_create_card_mode(app, key),
+        AppMode::MoveCard => handle_move_card_mode(app, key),
+        AppMode::BoardSelect => handle_board_select_mode(app, key),
+        AppMode::Confirm => handle_confirm_mode(app, key),
+    }
+}
+
+fn handle_normal_mode(app: &mut App, key: KeyEvent) -> EventResult {
+    app.clear_message();
+
+    match key.code {
+        // Quit
+        KeyCode::Char('q') => {
+            app.should_quit = true;
+        }
+
+        // Navigation
+        KeyCode::Char('h') | KeyCode::Left => app.move_left(),
+        KeyCode::Char('j') | KeyCode::Down => app.move_down(),
+        KeyCode::Char('k') | KeyCode::Up => app.move_up(),
+        KeyCode::Char('l') | KeyCode::Right => app.move_right(),
+
+        // Actions
+        KeyCode::Enter => app.enter_card_detail(),
+        KeyCode::Char('n') => app.enter_create_card(),
+        KeyCode::Char('m') => app.enter_move_card(),
+        KeyCode::Char('d') => app.request_delete_card(),
+
+        // Board selection
+        KeyCode::Char('b') => {
+            app.mode = AppMode::BoardSelect;
+            return EventResult::AsyncAction(AsyncAction::LoadBoards);
+        }
+
+        // Refresh
+        KeyCode::Char('r') => {
+            return EventResult::AsyncAction(AsyncAction::RefreshBoard);
+        }
+
+        // Toggle auto-refresh
+        KeyCode::Char('a') => {
+            app.toggle_auto_refresh();
+        }
+
+        _ => {}
+    }
+
+    EventResult::Continue
+}
+
+fn handle_card_detail_mode(app: &mut App, key: KeyEvent) -> EventResult {
+    match key.code {
+        KeyCode::Char('q') | KeyCode::Esc => app.go_back(),
+        _ => {}
+    }
+    EventResult::Continue
+}
+
+fn handle_create_card_mode(app: &mut App, key: KeyEvent) -> EventResult {
+    match key.code {
+        KeyCode::Esc => {
+            app.go_back();
+        }
+        KeyCode::Tab => {
+            app.next_input_field();
+        }
+        KeyCode::Enter => {
+            return EventResult::AsyncAction(AsyncAction::CreateCard);
+        }
+        KeyCode::Char(' ') if app.input_field == InputField::Priority => {
+            app.cycle_priority();
+        }
+        KeyCode::Char(c) => match app.input_field {
+            InputField::Title => app.input_buffer.push(c),
+            InputField::Description => app.description_buffer.push(c),
+            InputField::Priority => {}
+        },
+        KeyCode::Backspace => match app.input_field {
+            InputField::Title => {
+                app.input_buffer.pop();
+            }
+            InputField::Description => {
+                app.description_buffer.pop();
+            }
+            InputField::Priority => {}
+        },
+        _ => {}
+    }
+    EventResult::Continue
+}
+
+fn handle_move_card_mode(app: &mut App, key: KeyEvent) -> EventResult {
+    match key.code {
+        KeyCode::Esc => {
+            app.go_back();
+        }
+        KeyCode::Char('h') | KeyCode::Left => app.move_left(),
+        KeyCode::Char('l') | KeyCode::Right => app.move_right(),
+        KeyCode::Enter => {
+            let target = app.selected_column;
+            return EventResult::AsyncAction(AsyncAction::MoveCard(target));
+        }
+        _ => {}
+    }
+    EventResult::Continue
+}
+
+fn handle_board_select_mode(app: &mut App, key: KeyEvent) -> EventResult {
+    match key.code {
+        KeyCode::Char('q') | KeyCode::Esc => {
+            if app.board_view.is_some() {
+                app.mode = AppMode::Normal;
+            } else {
+                app.should_quit = true;
+            }
+        }
+        KeyCode::Char('j') | KeyCode::Down => app.board_select_down(),
+        KeyCode::Char('k') | KeyCode::Up => app.board_select_up(),
+        KeyCode::Enter => {
+            return EventResult::AsyncAction(AsyncAction::SelectBoard);
+        }
+        _ => {}
+    }
+    EventResult::Continue
+}
+
+fn handle_confirm_mode(app: &mut App, key: KeyEvent) -> EventResult {
+    match key.code {
+        KeyCode::Char('y') | KeyCode::Char('Y') => {
+            return EventResult::AsyncAction(AsyncAction::ConfirmAction);
+        }
+        KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+            app.go_back();
+        }
+        _ => {}
+    }
+    EventResult::Continue
+}
