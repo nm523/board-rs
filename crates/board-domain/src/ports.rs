@@ -111,6 +111,16 @@ pub trait ChecklistRepository: Send + Sync {
     async fn toggle(&self, id: Id) -> RepoResult<bool>;
 }
 
+/// Repository for Git reference operations.
+#[async_trait]
+pub trait GitReferenceRepository: Send + Sync {
+    async fn create(&self, git_ref: &GitReference) -> RepoResult<()>;
+    async fn get_by_id(&self, id: Id) -> RepoResult<Option<GitReference>>;
+    async fn list_by_card(&self, card_id: Id) -> RepoResult<Vec<GitReference>>;
+    async fn find_by_commit(&self, commit_hash: &str) -> RepoResult<Vec<GitReference>>;
+    async fn delete(&self, id: Id) -> RepoResult<()>;
+}
+
 /// Aggregate access to all repositories - Unit of Work pattern.
 ///
 /// This trait provides a single point of access to all repositories
@@ -124,4 +134,5 @@ pub trait UnitOfWork: Send + Sync {
     fn comments(&self) -> &dyn CommentRepository;
     fn activities(&self) -> &dyn ActivityRepository;
     fn checklists(&self) -> &dyn ChecklistRepository;
+    fn git_references(&self) -> &dyn GitReferenceRepository;
 }

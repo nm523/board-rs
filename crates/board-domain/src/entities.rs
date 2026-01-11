@@ -281,6 +281,13 @@ pub enum ActivityAction {
         old_status: CardStatus,
         new_status: CardStatus,
     },
+    GitCommitLinked {
+        commit_hash: String,
+        branch_name: Option<String>,
+    },
+    GitCommitUnlinked {
+        commit_hash: String,
+    },
 }
 
 /// Activity log entry for a card.
@@ -324,5 +331,56 @@ impl ChecklistItem {
             completed: false,
             position,
         }
+    }
+}
+
+/// A reference to a git commit linked to a card.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitReference {
+    pub id: Id,
+    pub card_id: Id,
+    pub commit_hash: String,
+    pub short_hash: String,
+    pub branch_name: Option<String>,
+    pub commit_message: Option<String>,
+    pub author: Option<String>,
+    pub commit_date: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl GitReference {
+    pub fn new(
+        card_id: Id,
+        commit_hash: impl Into<String>,
+        branch_name: Option<String>,
+    ) -> Self {
+        let hash = commit_hash.into();
+        let short = hash.chars().take(7).collect();
+        Self {
+            id: Id::new(),
+            card_id,
+            commit_hash: hash,
+            short_hash: short,
+            branch_name,
+            commit_message: None,
+            author: None,
+            commit_date: None,
+            created_at: Utc::now(),
+        }
+    }
+
+    pub fn with_message(mut self, message: impl Into<String>) -> Self {
+        self.commit_message = Some(message.into());
+        self
+    }
+
+    pub fn with_author(mut self, author: impl Into<String>) -> Self {
+        self.author = Some(author.into());
+        self
+    }
+
+    pub fn with_commit_date(mut self, date: DateTime<Utc>) -> Self {
+        self.commit_date = Some(date);
+        self
     }
 }

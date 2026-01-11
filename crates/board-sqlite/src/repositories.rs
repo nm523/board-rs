@@ -4,7 +4,8 @@ use async_trait::async_trait;
 use board_domain::{
     Activity, ActivityAction, ActivityRepository, Board, BoardRepository, Card, CardQuery,
     CardRepository, ChecklistItem, ChecklistRepository, Column, ColumnRepository, Comment,
-    CommentRepository, Id, Label, LabelRepository, RepoError, RepoResult, UnitOfWork,
+    CommentRepository, GitReference, GitReferenceRepository, Id, Label, LabelRepository,
+    RepoError, RepoResult, UnitOfWork,
 };
 use chrono::{DateTime, Utc};
 use sqlx::{FromRow, SqlitePool};
@@ -20,6 +21,7 @@ pub struct SqliteUnitOfWork {
     comments: SqliteCommentRepository,
     activities: SqliteActivityRepository,
     checklists: SqliteChecklistRepository,
+    git_references: SqliteGitReferenceRepository,
 }
 
 impl SqliteUnitOfWork {
@@ -32,6 +34,7 @@ impl SqliteUnitOfWork {
             comments: SqliteCommentRepository::new(pool.clone()),
             activities: SqliteActivityRepository::new(pool.clone()),
             checklists: SqliteChecklistRepository::new(pool.clone()),
+            git_references: SqliteGitReferenceRepository::new(pool.clone()),
             pool,
         }
     }
@@ -64,6 +67,10 @@ impl UnitOfWork for SqliteUnitOfWork {
 
     fn checklists(&self) -> &dyn ChecklistRepository {
         &self.checklists
+    }
+
+    fn git_references(&self) -> &dyn GitReferenceRepository {
+        &self.git_references
     }
 }
 
@@ -893,6 +900,123 @@ impl ChecklistRepository for SqliteChecklistRepository {
             .map_err(|e| RepoError::Database(e.to_string()))?;
 
         Ok(new_state)
+    }
+}
+
+// ============================================================================
+// Git Reference Repository
+// ============================================================================
+
+#[derive(FromRow)]
+struct GitReferenceRow {
+    id: String,
+    card_id: String,
+    commit_hash: String,
+    short_hash: String,
+    branch_name: Option<String>,
+    commit_message: Option<String>,
+    author: Option<String>,
+    commit_date: Option<String>,
+    created_at: String,
+}
+
+impl TryFrom<GitReferenceRow> for GitReference {
+    type Error = RepoError;
+
+    fn try_from(row: GitReferenceRow) -> Result<Self, Self::Error> {
+        let commit_date = row
+            .commit_date
+            .map(|s| parse_datetime(&s))
+            .transpose()?;
+
+        Ok(GitReference {
+            id: row.id.parse().map_err(|e| RepoError::Internal(format!("{}", e)))?,
+            card_id: row.card_id.parse().map_err(|e| RepoError::Internal(format!("{}", e)))?,
+            commit_hash: row.commit_hash,
+            short_hash: row.short_hash,
+            branch_name: row.branch_name,
+            commit_message: row.commit_message,
+            author: row.author,
+            commit_date,
+            created_at: parse_datetime(&row.created_at)?,
+        })
+    }
+}
+
+pub struct SqliteGitReferenceRepository {
+    pool: SqlitePool,
+}
+
+impl SqliteGitReferenceRepository {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl GitReferenceRepository for SqliteGitReferenceRepository {
+    async fn create(&self, git_ref: &GitReference) -> RepoResult<()> {
+        sqlx::query(
+            "INSERT INTO git_references (id, card_id, commit_hash, short_hash, branch_name, commit_message, author, commit_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(git_ref.id.to_string())
+        .bind(git_ref.card_id.to_string())
+        .bind(&git_ref.commit_hash)
+        .bind(&git_ref.short_hash)
+        .bind(&git_ref.branch_name)
+        .bind(&git_ref.commit_message)
+        .bind(&git_ref.author)
+        .bind(git_ref.commit_date.map(|d| d.to_rfc3339()))
+        .bind(git_ref.created_at.to_rfc3339())
+        .execute(&self.pool)
+        .await
+        .map_err(|e| RepoError::Database(e.to_string()))?;
+
+        Ok(())
+    }
+
+    async fn get_by_id(&self, id: Id) -> RepoResult<Option<GitReference>> {
+        let row: Option<GitReferenceRow> =
+            sqlx::query_as("SELECT * FROM git_references WHERE id = ?")
+                .bind(id.to_string())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| RepoError::Database(e.to_string()))?;
+
+        row.map(GitReference::try_from).transpose()
+    }
+
+    async fn list_by_card(&self, card_id: Id) -> RepoResult<Vec<GitReference>> {
+        let rows: Vec<GitReferenceRow> =
+            sqlx::query_as("SELECT * FROM git_references WHERE card_id = ? ORDER BY created_at DESC")
+                .bind(card_id.to_string())
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| RepoError::Database(e.to_string()))?;
+
+        rows.into_iter().map(GitReference::try_from).collect()
+    }
+
+    async fn find_by_commit(&self, commit_hash: &str) -> RepoResult<Vec<GitReference>> {
+        let rows: Vec<GitReferenceRow> =
+            sqlx::query_as("SELECT * FROM git_references WHERE commit_hash = ? OR commit_hash LIKE ?")
+                .bind(commit_hash)
+                .bind(format!("{}%", commit_hash))
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| RepoError::Database(e.to_string()))?;
+
+        rows.into_iter().map(GitReference::try_from).collect()
+    }
+
+    async fn delete(&self, id: Id) -> RepoResult<()> {
+        sqlx::query("DELETE FROM git_references WHERE id = ?")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(|e| RepoError::Database(e.to_string()))?;
+
+        Ok(())
     }
 }
 

@@ -30,8 +30,14 @@ pub async fn init_database(database_path: &Path) -> Result<SqlitePool, sqlx::Err
 
 /// Run database migrations.
 async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
-    // Read and execute migration file
-    let migration_sql = include_str!("../../../migrations/001_initial_schema.sql");
-    sqlx::raw_sql(migration_sql).execute(pool).await?;
+    // Run all migrations in order
+    let migrations = [
+        include_str!("../../../migrations/001_initial_schema.sql"),
+        include_str!("../../../migrations/002_git_references.sql"),
+    ];
+
+    for migration in migrations {
+        sqlx::raw_sql(migration).execute(pool).await?;
+    }
     Ok(())
 }

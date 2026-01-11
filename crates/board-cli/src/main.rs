@@ -1,6 +1,6 @@
 //! CLI entry point for board-rs.
 
-use board_app::{BoardService, CardService, ColumnService, CreateCardCommand};
+use board_app::{BoardService, CardService, ColumnService, CreateCardCommand, GitService};
 use board_domain::{Id, Priority};
 use board_sqlite::{init_database, SqliteUnitOfWork};
 use clap::{Parser, Subcommand};
@@ -54,6 +54,11 @@ enum Commands {
     Card {
         #[command(subcommand)]
         action: CardCommands,
+    },
+    /// Git reference management commands
+    Git {
+        #[command(subcommand)]
+        action: GitCommands,
     },
 }
 
@@ -139,6 +144,35 @@ enum CardCommands {
     },
 }
 
+#[derive(Subcommand)]
+enum GitCommands {
+    /// Link a git commit to a card
+    Link {
+        /// Card ID
+        card_id: String,
+        /// Git commit hash
+        commit_hash: String,
+        /// Branch name (optional)
+        #[arg(short, long)]
+        branch: Option<String>,
+    },
+    /// List git commits linked to a card
+    List {
+        /// Card ID
+        card_id: String,
+    },
+    /// Unlink a git reference from a card
+    Unlink {
+        /// Git reference ID
+        ref_id: String,
+    },
+    /// Find cards linked to a commit
+    Find {
+        /// Commit hash (full or partial)
+        commit_hash: String,
+    },
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
@@ -152,6 +186,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let board_service = BoardService::new(uow.clone());
     let card_service = CardService::new(uow.clone());
     let column_service = ColumnService::new(uow.clone());
+    let git_service = GitService::new(uow.clone());
 
     match cli.command {
         Commands::Tui => {
@@ -332,6 +367,67 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let card_id: Id = id.parse()?;
                 card_service.delete_card(card_id).await?;
                 println!("Deleted card: {}", id);
+            }
+        },
+        Commands::Git { action } => match action {
+            GitCommands::Link {
+                card_id,
+                commit_hash,
+                branch,
+            } => {
+                let card_id: Id = card_id.parse()?;
+                let git_ref = git_service
+                    .link_commit(card_id, commit_hash.clone(), branch.clone(), "cli".to_string())
+                    .await?;
+                println!(
+                    "Linked commit {} to card {}",
+                    git_ref.short_hash, card_id
+                );
+                if let Some(branch) = branch {
+                    println!("Branch: {}", branch);
+                }
+            }
+            GitCommands::List { card_id } => {
+                let card_id: Id = card_id.parse()?;
+                let refs = git_service.list_commits(card_id).await?;
+                if refs.is_empty() {
+                    println!("No git references found for this card.");
+                } else {
+                    println!(
+                        "{:<38} {:<10} {:<20} {}",
+                        "REF ID", "HASH", "BRANCH", "CREATED"
+                    );
+                    println!("{}", "-".repeat(90));
+                    for git_ref in refs {
+                        println!(
+                            "{:<38} {:<10} {:<20} {}",
+                            git_ref.id,
+                            git_ref.short_hash,
+                            git_ref.branch_name.as_deref().unwrap_or("-"),
+                            git_ref.created_at.format("%Y-%m-%d %H:%M")
+                        );
+                    }
+                }
+            }
+            GitCommands::Unlink { ref_id } => {
+                let ref_id: Id = ref_id.parse()?;
+                git_service.unlink_commit(ref_id, "cli".to_string()).await?;
+                println!("Unlinked git reference: {}", ref_id);
+            }
+            GitCommands::Find { commit_hash } => {
+                let refs = git_service.find_by_commit(&commit_hash).await?;
+                if refs.is_empty() {
+                    println!("No cards found linked to commit: {}", commit_hash);
+                } else {
+                    println!("{:<38} {:<38} {:<10}", "CARD ID", "REF ID", "HASH");
+                    println!("{}", "-".repeat(90));
+                    for git_ref in refs {
+                        println!(
+                            "{:<38} {:<38} {:<10}",
+                            git_ref.card_id, git_ref.id, git_ref.short_hash
+                        );
+                    }
+                }
             }
         },
     }

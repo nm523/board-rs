@@ -1,6 +1,6 @@
 //! MCP server implementation for board-rs.
 
-use board_app::{BoardService, CardService, ColumnService, CreateCardCommand};
+use board_app::{BoardService, CardService, ColumnService, CreateCardCommand, GitService};
 use board_domain::{CardStatus, Id, Priority, UnitOfWork};
 use rmcp::{
     handler::server::{tool::ToolRouter, wrapper::Parameters},
@@ -17,6 +17,7 @@ pub struct BoardMcpServer {
     board_service: Arc<BoardService>,
     card_service: Arc<CardService>,
     column_service: Arc<ColumnService>,
+    git_service: Arc<GitService>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -26,7 +27,8 @@ impl BoardMcpServer {
         Self {
             board_service: Arc::new(BoardService::new(uow.clone())),
             card_service: Arc::new(CardService::new(uow.clone())),
-            column_service: Arc::new(ColumnService::new(uow)),
+            column_service: Arc::new(ColumnService::new(uow.clone())),
+            git_service: Arc::new(GitService::new(uow)),
             tool_router: Self::tool_router(),
         }
     }
@@ -118,6 +120,34 @@ pub struct ListColumnsRequest {
     pub board_id: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LinkGitCommitRequest {
+    /// Card ID to link the commit to
+    pub card_id: String,
+    /// Full git commit hash
+    pub commit_hash: String,
+    /// Branch name (optional)
+    pub branch_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListGitCommitsRequest {
+    /// Card ID to list commits for
+    pub card_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UnlinkGitCommitRequest {
+    /// Git reference ID to unlink
+    pub ref_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FindByCommitRequest {
+    /// Commit hash (full or partial) to search for
+    pub commit_hash: String,
+}
+
 // ============================================================================
 // Response types for structured output
 // ============================================================================
@@ -151,6 +181,16 @@ struct BoardFullView {
     board: BoardSummary,
     columns: Vec<ColumnSummary>,
     cards: Vec<CardSummary>,
+}
+
+#[derive(Debug, Serialize)]
+struct GitRefSummary {
+    id: String,
+    card_id: String,
+    commit_hash: String,
+    short_hash: String,
+    branch_name: Option<String>,
+    created_at: String,
 }
 
 // ============================================================================
@@ -555,6 +595,129 @@ impl BoardMcpServer {
             "Added comment:\n{}",
             json
         ))]))
+    }
+
+    #[tool(description = "Link a git commit to a card for tracking development work")]
+    async fn link_git_commit(
+        &self,
+        Parameters(req): Parameters<LinkGitCommitRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let card_id: Id = req
+            .card_id
+            .parse()
+            .map_err(|e| McpError::invalid_params(format!("Invalid card_id: {}", e), None))?;
+
+        let git_ref = self
+            .git_service
+            .link_commit(
+                card_id,
+                req.commit_hash,
+                req.branch_name,
+                "mcp-agent".to_string(),
+            )
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        let summary = GitRefSummary {
+            id: git_ref.id.to_string(),
+            card_id: git_ref.card_id.to_string(),
+            commit_hash: git_ref.commit_hash,
+            short_hash: git_ref.short_hash,
+            branch_name: git_ref.branch_name,
+            created_at: git_ref.created_at.to_rfc3339(),
+        };
+
+        let json = serde_json::to_string_pretty(&summary)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        Ok(CallToolResult::success(vec![Content::text(format!(
+            "Linked git commit:\n{}",
+            json
+        ))]))
+    }
+
+    #[tool(description = "List all git commits linked to a card")]
+    async fn list_git_commits(
+        &self,
+        Parameters(req): Parameters<ListGitCommitsRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let card_id: Id = req
+            .card_id
+            .parse()
+            .map_err(|e| McpError::invalid_params(format!("Invalid card_id: {}", e), None))?;
+
+        let refs = self
+            .git_service
+            .list_commits(card_id)
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        let summaries: Vec<GitRefSummary> = refs
+            .into_iter()
+            .map(|r| GitRefSummary {
+                id: r.id.to_string(),
+                card_id: r.card_id.to_string(),
+                commit_hash: r.commit_hash,
+                short_hash: r.short_hash,
+                branch_name: r.branch_name,
+                created_at: r.created_at.to_rfc3339(),
+            })
+            .collect();
+
+        let json = serde_json::to_string_pretty(&summaries)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(description = "Unlink a git commit from a card")]
+    async fn unlink_git_commit(
+        &self,
+        Parameters(req): Parameters<UnlinkGitCommitRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let ref_id: Id = req
+            .ref_id
+            .parse()
+            .map_err(|e| McpError::invalid_params(format!("Invalid ref_id: {}", e), None))?;
+
+        self.git_service
+            .unlink_commit(ref_id, "mcp-agent".to_string())
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        Ok(CallToolResult::success(vec![Content::text(format!(
+            "Unlinked git reference: {}",
+            ref_id
+        ))]))
+    }
+
+    #[tool(description = "Find cards linked to a specific git commit")]
+    async fn find_cards_by_commit(
+        &self,
+        Parameters(req): Parameters<FindByCommitRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let refs = self
+            .git_service
+            .find_by_commit(&req.commit_hash)
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        let summaries: Vec<GitRefSummary> = refs
+            .into_iter()
+            .map(|r| GitRefSummary {
+                id: r.id.to_string(),
+                card_id: r.card_id.to_string(),
+                commit_hash: r.commit_hash,
+                short_hash: r.short_hash,
+                branch_name: r.branch_name,
+                created_at: r.created_at.to_rfc3339(),
+            })
+            .collect();
+
+        let json = serde_json::to_string_pretty(&summaries)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        Ok(CallToolResult::success(vec![Content::text(json)]))
     }
 }
 

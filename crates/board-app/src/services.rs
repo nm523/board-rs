@@ -4,8 +4,8 @@
 //! the interface used by both TUI and MCP.
 
 use board_domain::{
-    Activity, ActivityAction, Board, Card, CardStatus, Column, Comment, Id, Priority, RepoResult,
-    UnitOfWork,
+    Activity, ActivityAction, Board, Card, CardStatus, Column, Comment, GitReference, Id, Priority,
+    RepoResult, UnitOfWork,
 };
 use std::sync::Arc;
 
@@ -307,5 +307,83 @@ impl ColumnService {
     /// Delete a column.
     pub async fn delete_column(&self, id: Id) -> RepoResult<()> {
         self.uow.columns().delete(id).await
+    }
+}
+
+/// Service for git reference operations.
+pub struct GitService {
+    uow: Arc<dyn UnitOfWork>,
+}
+
+impl GitService {
+    pub fn new(uow: Arc<dyn UnitOfWork>) -> Self {
+        Self { uow }
+    }
+
+    /// Link a git commit to a card.
+    pub async fn link_commit(
+        &self,
+        card_id: Id,
+        commit_hash: String,
+        branch_name: Option<String>,
+        actor: String,
+    ) -> RepoResult<GitReference> {
+        // Verify card exists
+        self.uow
+            .cards()
+            .get_by_id(card_id)
+            .await?
+            .ok_or_else(|| board_domain::RepoError::NotFound(format!("card {}", card_id)))?;
+
+        let git_ref = GitReference::new(card_id, commit_hash.clone(), branch_name.clone());
+        self.uow.git_references().create(&git_ref).await?;
+
+        // Record activity
+        let activity = Activity::new(
+            card_id,
+            actor,
+            ActivityAction::GitCommitLinked {
+                commit_hash,
+                branch_name,
+            },
+        );
+        self.uow.activities().record(&activity).await?;
+
+        Ok(git_ref)
+    }
+
+    /// List all git references for a card.
+    pub async fn list_commits(&self, card_id: Id) -> RepoResult<Vec<GitReference>> {
+        self.uow.git_references().list_by_card(card_id).await
+    }
+
+    /// Find cards linked to a specific commit.
+    pub async fn find_by_commit(&self, commit_hash: &str) -> RepoResult<Vec<GitReference>> {
+        self.uow.git_references().find_by_commit(commit_hash).await
+    }
+
+    /// Unlink a git reference from a card.
+    pub async fn unlink_commit(&self, ref_id: Id, actor: String) -> RepoResult<()> {
+        let git_ref = self
+            .uow
+            .git_references()
+            .get_by_id(ref_id)
+            .await?
+            .ok_or_else(|| board_domain::RepoError::NotFound(format!("git reference {}", ref_id)))?;
+
+        let card_id = git_ref.card_id;
+        let commit_hash = git_ref.commit_hash.clone();
+
+        self.uow.git_references().delete(ref_id).await?;
+
+        // Record activity
+        let activity = Activity::new(
+            card_id,
+            actor,
+            ActivityAction::GitCommitUnlinked { commit_hash },
+        );
+        self.uow.activities().record(&activity).await?;
+
+        Ok(())
     }
 }
