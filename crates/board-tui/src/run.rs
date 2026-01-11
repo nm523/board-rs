@@ -85,6 +85,7 @@ async fn execute_async_action(app: &mut App, action: AsyncAction) {
         AsyncAction::LoadBoards => app.load_boards().await,
         AsyncAction::SelectBoard => app.select_board().await,
         AsyncAction::CreateCard => app.create_card().await,
+        AsyncAction::SaveCard => app.save_card().await,
         AsyncAction::MoveCard(target) => app.move_card_to_column(target).await,
         AsyncAction::ConfirmAction => app.execute_confirmed_action().await,
         AsyncAction::RefreshBoard => app.refresh_board().await,

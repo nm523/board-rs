@@ -1,6 +1,6 @@
 //! Application state and logic for the TUI.
 
-use board_app::{BoardService, BoardView, CardService, ColumnService, CreateCardCommand};
+use board_app::{BoardService, BoardView, CardService, ColumnService, CreateCardCommand, UpdateCardCommand};
 use board_domain::{Card, Column, Id, Priority, UnitOfWork};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,6 +14,8 @@ pub enum AppMode {
     CardDetail,
     /// Creating a new card
     CreateCard,
+    /// Editing an existing card
+    EditCard,
     /// Selecting target column for move
     MoveCard,
     /// Selecting which board to view
@@ -60,6 +62,10 @@ pub struct App {
     pub boards: Vec<board_domain::Board>,
     /// Selected board index in board select mode
     pub selected_board: usize,
+    /// Target column index for move card mode
+    pub target_column: usize,
+    /// Card ID being edited
+    pub editing_card_id: Option<Id>,
     /// Auto-refresh enabled
     pub auto_refresh: bool,
     /// Auto-refresh interval
@@ -98,6 +104,8 @@ impl App {
             pending_action: None,
             boards: Vec::new(),
             selected_board: 0,
+            target_column: 0,
+            editing_card_id: None,
             auto_refresh: true,
             refresh_interval: Duration::from_secs(3),
             last_refresh: Instant::now(),
@@ -256,11 +264,44 @@ impl App {
         self.input_field = InputField::Title;
     }
 
+    /// Enter card edit mode.
+    pub fn enter_edit_card(&mut self) {
+        let card_data = self.selected_card_data().map(|c| {
+            (c.id, c.title.clone(), c.description.clone(), c.priority)
+        });
+        if let Some((id, title, description, priority)) = card_data {
+            self.editing_card_id = Some(id);
+            self.input_buffer = title;
+            self.description_buffer = description.unwrap_or_default();
+            self.priority_selection = priority;
+            self.input_field = InputField::Title;
+            self.previous_mode = self.mode;
+            self.mode = AppMode::EditCard;
+        }
+    }
+
     /// Enter move card mode.
     pub fn enter_move_card(&mut self) {
         if self.selected_card_data().is_some() {
             self.previous_mode = self.mode;
             self.mode = AppMode::MoveCard;
+            self.target_column = self.selected_column;
+        }
+    }
+
+    /// Move target column left.
+    pub fn target_left(&mut self) {
+        if self.target_column > 0 {
+            self.target_column -= 1;
+        }
+    }
+
+    /// Move target column right.
+    pub fn target_right(&mut self) {
+        if let Some(view) = &self.board_view {
+            if self.target_column < view.columns.len().saturating_sub(1) {
+                self.target_column += 1;
+            }
         }
     }
 
@@ -314,6 +355,39 @@ impl App {
                 Ok(())
             }
             Err(e) => Err(format!("Failed to create card: {}", e)),
+        }
+    }
+
+    /// Save edits to the current card.
+    pub async fn save_card(&mut self) -> Result<(), String> {
+        let card_id = self.editing_card_id.ok_or("No card being edited")?;
+        let title = self.input_buffer.trim().to_string();
+        if title.is_empty() {
+            return Err("Title cannot be empty".to_string());
+        }
+
+        let cmd = UpdateCardCommand {
+            title: Some(title.clone()),
+            description: Some(if self.description_buffer.is_empty() {
+                None
+            } else {
+                Some(self.description_buffer.clone())
+            }),
+            priority: Some(self.priority_selection),
+            ..Default::default()
+        };
+
+        match self.card_service.update_card(card_id, cmd, "tui".to_string()).await {
+            Ok(_) => {
+                self.message = Some(format!("Updated card: {}", title));
+                self.editing_card_id = None;
+                self.input_buffer.clear();
+                self.description_buffer.clear();
+                self.mode = AppMode::Normal;
+                self.refresh_board().await?;
+                Ok(())
+            }
+            Err(e) => Err(format!("Failed to update card: {}", e)),
         }
     }
 

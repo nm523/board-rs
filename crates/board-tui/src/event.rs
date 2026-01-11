@@ -16,6 +16,7 @@ pub enum AsyncAction {
     LoadBoards,
     SelectBoard,
     CreateCard,
+    SaveCard,
     MoveCard(usize),
     ConfirmAction,
     RefreshBoard,
@@ -33,6 +34,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> EventResult {
         AppMode::Normal => handle_normal_mode(app, key),
         AppMode::CardDetail => handle_card_detail_mode(app, key),
         AppMode::CreateCard => handle_create_card_mode(app, key),
+        AppMode::EditCard => handle_edit_card_mode(app, key),
         AppMode::MoveCard => handle_move_card_mode(app, key),
         AppMode::BoardSelect => handle_board_select_mode(app, key),
         AppMode::Confirm => handle_confirm_mode(app, key),
@@ -85,6 +87,41 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) -> EventResult {
 fn handle_card_detail_mode(app: &mut App, key: KeyEvent) -> EventResult {
     match key.code {
         KeyCode::Char('q') | KeyCode::Esc => app.go_back(),
+        KeyCode::Char('e') => app.enter_edit_card(),
+        _ => {}
+    }
+    EventResult::Continue
+}
+
+fn handle_edit_card_mode(app: &mut App, key: KeyEvent) -> EventResult {
+    match key.code {
+        KeyCode::Esc => {
+            app.editing_card_id = None;
+            app.go_back();
+        }
+        KeyCode::Tab => {
+            app.next_input_field();
+        }
+        KeyCode::Enter => {
+            return EventResult::AsyncAction(AsyncAction::SaveCard);
+        }
+        KeyCode::Char(' ') if app.input_field == InputField::Priority => {
+            app.cycle_priority();
+        }
+        KeyCode::Char(c) => match app.input_field {
+            InputField::Title => app.input_buffer.push(c),
+            InputField::Description => app.description_buffer.push(c),
+            InputField::Priority => {}
+        },
+        KeyCode::Backspace => match app.input_field {
+            InputField::Title => {
+                app.input_buffer.pop();
+            }
+            InputField::Description => {
+                app.description_buffer.pop();
+            }
+            InputField::Priority => {}
+        },
         _ => {}
     }
     EventResult::Continue
@@ -128,10 +165,10 @@ fn handle_move_card_mode(app: &mut App, key: KeyEvent) -> EventResult {
         KeyCode::Esc => {
             app.go_back();
         }
-        KeyCode::Char('h') | KeyCode::Left => app.move_left(),
-        KeyCode::Char('l') | KeyCode::Right => app.move_right(),
+        KeyCode::Char('h') | KeyCode::Left => app.target_left(),
+        KeyCode::Char('l') | KeyCode::Right => app.target_right(),
         KeyCode::Enter => {
-            let target = app.selected_column;
+            let target = app.target_column;
             return EventResult::AsyncAction(AsyncAction::MoveCard(target));
         }
         _ => {}

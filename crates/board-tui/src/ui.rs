@@ -33,7 +33,8 @@ pub fn render(frame: &mut Frame, app: &App) {
     // Render overlays
     match app.mode {
         AppMode::CardDetail => render_card_detail(frame, app),
-        AppMode::CreateCard => render_create_card(frame, app),
+        AppMode::CreateCard => render_card_form(frame, app, " New Card "),
+        AppMode::EditCard => render_card_form(frame, app, " Edit Card "),
         AppMode::MoveCard => render_move_card(frame, app),
         AppMode::Confirm => render_confirm(frame, app),
         _ => {}
@@ -50,6 +51,7 @@ fn render_header(frame: &mut Frame, app: &App, area: Rect) {
         AppMode::Normal => "NORMAL",
         AppMode::CardDetail => "DETAIL",
         AppMode::CreateCard => "CREATE",
+        AppMode::EditCard => "EDIT",
         AppMode::MoveCard => "MOVE",
         AppMode::BoardSelect => "SELECT BOARD",
         AppMode::Confirm => "CONFIRM",
@@ -193,8 +195,9 @@ fn render_board_select(frame: &mut Frame, app: &App, area: Rect) {
 fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
     let help_text = match app.mode {
         AppMode::Normal => "hjkl: navigate | Enter: details | n: new | m: move | d: delete | a: auto-refresh | q: quit",
-        AppMode::CardDetail => "q/Esc: back",
+        AppMode::CardDetail => "e: edit | q/Esc: back",
         AppMode::CreateCard => "Tab: next field | Enter: create | Esc: cancel",
+        AppMode::EditCard => "Tab: next field | Enter: save | Esc: cancel",
         AppMode::MoveCard => "h/l: select column | Enter: move | Esc: cancel",
         AppMode::BoardSelect => "j/k: select | Enter: open | q: quit",
         AppMode::Confirm => "y: confirm | n/Esc: cancel",
@@ -280,7 +283,7 @@ fn render_card_detail(frame: &mut Frame, app: &App) {
     frame.render_widget(paragraph, area);
 }
 
-fn render_create_card(frame: &mut Frame, app: &App) {
+fn render_card_form(frame: &mut Frame, app: &App, title: &str) {
     let area = centered_rect(50, 40, frame.area());
     frame.render_widget(Clear, area);
 
@@ -296,7 +299,7 @@ fn render_create_card(frame: &mut Frame, app: &App) {
         .split(area);
 
     let block = Block::default()
-        .title(" New Card ")
+        .title(title)
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Green));
     frame.render_widget(block, area);
@@ -346,7 +349,7 @@ fn render_move_card(frame: &mut Frame, app: &App) {
         .iter()
         .enumerate()
         .map(|(idx, col)| {
-            let style = if idx == app.selected_column {
+            let style = if idx == app.target_column {
                 Style::default()
                     .fg(Color::Black)
                     .bg(Color::White)
