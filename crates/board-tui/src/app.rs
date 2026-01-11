@@ -152,11 +152,22 @@ impl App {
         }
     }
 
-    /// Refresh the current board.
+    /// Refresh the current board, preserving cursor position.
     pub async fn refresh_board(&mut self) -> Result<(), String> {
         if let Some(view) = &self.board_view {
             let board_id = view.board.id;
-            self.load_board(board_id).await
+            let saved_column = self.selected_column;
+            let saved_card = self.selected_card;
+
+            self.load_board(board_id).await?;
+
+            // Restore cursor position, clamping to valid range
+            if let Some(view) = &self.board_view {
+                self.selected_column = saved_column.min(view.columns.len().saturating_sub(1));
+            }
+            self.selected_card = saved_card;
+            self.clamp_card_selection();
+            Ok(())
         } else {
             Ok(())
         }
