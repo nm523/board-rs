@@ -1,7 +1,7 @@
 //! UI rendering functions using ratatui.
 
 use crate::app::{App, AppMode, InputField};
-use board_domain::Priority;
+use board_domain::{CardStatus, Priority};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
@@ -25,6 +25,7 @@ pub fn render(frame: &mut Frame, app: &App) {
 
     match app.mode {
         AppMode::BoardSelect => render_board_select(frame, app, chunks[1]),
+        AppMode::FullScreenCard => render_full_screen_card(frame, app, chunks[1]),
         _ => render_board(frame, app, chunks[1]),
     }
 
@@ -55,6 +56,7 @@ fn render_header(frame: &mut Frame, app: &App, area: Rect) {
         AppMode::MoveCard => "MOVE",
         AppMode::BoardSelect => "SELECT BOARD",
         AppMode::Confirm => "CONFIRM",
+        AppMode::FullScreenCard => "FULL SCREEN",
     };
 
     let auto_refresh_indicator = if app.auto_refresh {
@@ -215,13 +217,14 @@ fn render_board_select(frame: &mut Frame, app: &App, area: Rect) {
 
 fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
     let help_text = match app.mode {
-        AppMode::Normal => "hjkl: navigate | Enter: details | n: new | m: move | d: delete | a: auto-refresh | q: quit",
-        AppMode::CardDetail => "e: edit | q/Esc: back",
+        AppMode::Normal => "hjkl: navigate | Enter: details | f: full view | n: new | m: move | d: delete | q: quit",
+        AppMode::CardDetail => "e: edit | f: full view | q/Esc: back",
         AppMode::CreateCard => "Tab: next field | Enter: create | Esc: cancel",
         AppMode::EditCard => "Tab: next field | Enter: save | Esc: cancel",
         AppMode::MoveCard => "h/l: select column | Enter: move | Esc: cancel",
         AppMode::BoardSelect => "j/k: select | Enter: open | q: quit",
         AppMode::Confirm => "y: confirm | n/Esc: cancel",
+        AppMode::FullScreenCard => "j/k: scroll | e: edit | m: move | q/Esc: back",
     };
 
     let message = app.message.as_deref().unwrap_or(help_text);
@@ -423,6 +426,88 @@ fn render_confirm(frame: &mut Frame, app: &App) {
     );
 
     frame.render_widget(paragraph, area);
+}
+
+fn render_full_screen_card(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(card) = app.selected_card_data() else {
+        let empty = Paragraph::new("No card selected.")
+            .block(Block::default().borders(Borders::ALL));
+        frame.render_widget(empty, area);
+        return;
+    };
+
+    // Layout: Title bar | Metadata | Description
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3), // Title bar
+            Constraint::Length(3), // Metadata row
+            Constraint::Min(0),    // Description
+        ])
+        .split(area);
+
+    // Title bar: #N [Type] Title
+    let title_text = format!(
+        "#{} [{}] {}",
+        card.short_id,
+        card.card_type.short(),
+        card.title
+    );
+    let title_bar = Paragraph::new(Line::from(vec![
+        Span::styled(title_text, Style::default().add_modifier(Modifier::BOLD)),
+    ]))
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::Cyan)),
+    );
+    frame.render_widget(title_bar, chunks[0]);
+
+    // Metadata row
+    let status_color = match card.status {
+        CardStatus::Active => Color::Green,
+        CardStatus::Blocked => Color::Red,
+        CardStatus::Completed => Color::Blue,
+        CardStatus::Archived => Color::DarkGray,
+    };
+    let assignee_text = card.assignee.as_deref().unwrap_or("-");
+    let metadata = Paragraph::new(Line::from(vec![
+        Span::styled("Priority: ", Style::default().fg(Color::Gray)),
+        Span::styled(
+            card.priority.to_string(),
+            Style::default().fg(priority_color(card.priority)),
+        ),
+        Span::raw("    "),
+        Span::styled("Status: ", Style::default().fg(Color::Gray)),
+        Span::styled(card.status.to_string(), Style::default().fg(status_color)),
+        Span::raw("    "),
+        Span::styled("Assignee: ", Style::default().fg(Color::Gray)),
+        Span::raw(assignee_text),
+        Span::raw("    "),
+        Span::styled(
+            card.created_at.format("%Y-%m-%d").to_string(),
+            Style::default().fg(Color::DarkGray),
+        ),
+    ]))
+    .block(Block::default().borders(Borders::ALL));
+    frame.render_widget(metadata, chunks[1]);
+
+    // Description area with scroll support
+    let description = card.description.as_deref().unwrap_or("No description.");
+    let desc_lines: Vec<Line> = description
+        .lines()
+        .skip(app.fullscreen_scroll)
+        .map(|line| Line::from(line))
+        .collect();
+
+    let description_block = Paragraph::new(desc_lines)
+        .wrap(Wrap { trim: false })
+        .block(
+            Block::default()
+                .title(" Description ")
+                .borders(Borders::ALL),
+        );
+    frame.render_widget(description_block, chunks[2]);
 }
 
 /// Create a centered rectangle.

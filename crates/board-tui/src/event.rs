@@ -38,6 +38,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> EventResult {
         AppMode::MoveCard => handle_move_card_mode(app, key),
         AppMode::BoardSelect => handle_board_select_mode(app, key),
         AppMode::Confirm => handle_confirm_mode(app, key),
+        AppMode::FullScreenCard => handle_full_screen_card_mode(app, key),
     }
 }
 
@@ -58,6 +59,7 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) -> EventResult {
 
         // Actions
         KeyCode::Enter => app.enter_card_detail(),
+        KeyCode::Char('f') => app.enter_full_screen_card(),
         KeyCode::Char('n') => app.enter_create_card(),
         KeyCode::Char('m') => app.enter_move_card(),
         KeyCode::Char('d') => app.request_delete_card(),
@@ -88,6 +90,7 @@ fn handle_card_detail_mode(app: &mut App, key: KeyEvent) -> EventResult {
     match key.code {
         KeyCode::Char('q') | KeyCode::Esc => app.go_back(),
         KeyCode::Char('e') => app.enter_edit_card(),
+        KeyCode::Char('f') => app.enter_full_screen_card(),
         _ => {}
     }
     EventResult::Continue
@@ -203,6 +206,26 @@ fn handle_confirm_mode(app: &mut App, key: KeyEvent) -> EventResult {
         KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
             app.go_back();
         }
+        _ => {}
+    }
+    EventResult::Continue
+}
+
+fn handle_full_screen_card_mode(app: &mut App, key: KeyEvent) -> EventResult {
+    match key.code {
+        // Exit
+        KeyCode::Char('q') | KeyCode::Esc => {
+            app.mode = AppMode::Normal;
+        }
+
+        // Scroll
+        KeyCode::Char('j') | KeyCode::Down => app.fullscreen_scroll_down(),
+        KeyCode::Char('k') | KeyCode::Up => app.fullscreen_scroll_up(),
+
+        // Actions
+        KeyCode::Char('e') => app.enter_edit_card(),
+        KeyCode::Char('m') => app.enter_move_card(),
+
         _ => {}
     }
     EventResult::Continue

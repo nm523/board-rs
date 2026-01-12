@@ -22,6 +22,8 @@ pub enum AppMode {
     BoardSelect,
     /// Confirmation dialog
     Confirm,
+    /// Full-screen card editor
+    FullScreenCard,
 }
 
 /// Input field being edited in create mode.
@@ -30,6 +32,14 @@ pub enum InputField {
     Title,
     Description,
     Priority,
+}
+
+/// Section of the full-screen card editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EditorSection {
+    #[default]
+    Description,
+    Properties,
 }
 
 /// Application state.
@@ -72,6 +82,10 @@ pub struct App {
     pub refresh_interval: Duration,
     /// Last refresh time
     pub last_refresh: Instant,
+    /// Full-screen editor scroll offset
+    pub fullscreen_scroll: usize,
+    /// Full-screen editor active section
+    pub fullscreen_section: EditorSection,
 
     // Services
     board_service: BoardService,
@@ -109,6 +123,8 @@ impl App {
             auto_refresh: true,
             refresh_interval: Duration::from_secs(3),
             last_refresh: Instant::now(),
+            fullscreen_scroll: 0,
+            fullscreen_section: EditorSection::default(),
             board_service: BoardService::new(uow.clone()),
             card_service: CardService::new(uow.clone()),
             column_service: ColumnService::new(uow),
@@ -298,6 +314,26 @@ impl App {
             self.mode = AppMode::MoveCard;
             self.target_column = self.selected_column;
         }
+    }
+
+    /// Enter full-screen card editor mode.
+    pub fn enter_full_screen_card(&mut self) {
+        if self.selected_card_data().is_some() {
+            self.previous_mode = self.mode;
+            self.mode = AppMode::FullScreenCard;
+            self.fullscreen_scroll = 0;
+            self.fullscreen_section = EditorSection::Description;
+        }
+    }
+
+    /// Scroll full-screen view up.
+    pub fn fullscreen_scroll_up(&mut self) {
+        self.fullscreen_scroll = self.fullscreen_scroll.saturating_sub(1);
+    }
+
+    /// Scroll full-screen view down.
+    pub fn fullscreen_scroll_down(&mut self) {
+        self.fullscreen_scroll = self.fullscreen_scroll.saturating_add(1);
     }
 
     /// Move target column left.
