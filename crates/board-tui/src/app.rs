@@ -352,6 +352,8 @@ impl App {
                 Some(self.description_buffer.clone())
             },
             priority: Some(self.priority_selection),
+            card_type: None,
+            parent_id: None,
             assignee: None,
             actor: "tui".to_string(),
         };

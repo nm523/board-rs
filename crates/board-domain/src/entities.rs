@@ -164,16 +164,71 @@ impl std::str::FromStr for CardStatus {
     }
 }
 
+/// Type of card for hierarchy support.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CardType {
+    Epic,
+    Feature,
+    Story,
+    #[default]
+    Task,
+    Bug,
+}
+
+impl CardType {
+    /// Returns a short display character for the card type.
+    pub fn short(&self) -> char {
+        match self {
+            CardType::Epic => 'E',
+            CardType::Feature => 'F',
+            CardType::Story => 'S',
+            CardType::Task => 'T',
+            CardType::Bug => 'B',
+        }
+    }
+}
+
+impl std::fmt::Display for CardType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CardType::Epic => write!(f, "epic"),
+            CardType::Feature => write!(f, "feature"),
+            CardType::Story => write!(f, "story"),
+            CardType::Task => write!(f, "task"),
+            CardType::Bug => write!(f, "bug"),
+        }
+    }
+}
+
+impl std::str::FromStr for CardType {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_lowercase().as_str() {
+            "epic" | "e" => Ok(CardType::Epic),
+            "feature" | "f" => Ok(CardType::Feature),
+            "story" | "s" => Ok(CardType::Story),
+            "task" | "t" => Ok(CardType::Task),
+            "bug" | "b" => Ok(CardType::Bug),
+            _ => Err(format!("unknown card type: {}", s)),
+        }
+    }
+}
+
 /// A card (work item) on the board.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Card {
     pub id: Id,
     pub column_id: Id,
+    pub short_id: i32,
     pub title: String,
     pub description: Option<String>,
     pub position: i32,
     pub priority: Priority,
     pub status: CardStatus,
+    pub card_type: CardType,
+    pub parent_id: Option<Id>,
     pub assignee: Option<String>,
     pub due_date: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
@@ -186,16 +241,24 @@ impl Card {
         Self {
             id: Id::new(),
             column_id,
+            short_id: 0, // Set by service layer
             title: title.into(),
             description: None,
             position: 0,
             priority: Priority::default(),
             status: CardStatus::default(),
+            card_type: CardType::default(),
+            parent_id: None,
             assignee: None,
             due_date: None,
             created_at: now,
             updated_at: now,
         }
+    }
+
+    pub fn with_short_id(mut self, short_id: i32) -> Self {
+        self.short_id = short_id;
+        self
     }
 
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
@@ -205,6 +268,16 @@ impl Card {
 
     pub fn with_priority(mut self, priority: Priority) -> Self {
         self.priority = priority;
+        self
+    }
+
+    pub fn with_card_type(mut self, card_type: CardType) -> Self {
+        self.card_type = card_type;
+        self
+    }
+
+    pub fn with_parent(mut self, parent_id: Id) -> Self {
+        self.parent_id = Some(parent_id);
         self
     }
 

@@ -1,7 +1,7 @@
 //! MCP server implementation for board-rs.
 
 use board_app::{BoardService, CardService, ColumnService, CreateCardCommand, GitService};
-use board_domain::{CardStatus, Id, Priority, UnitOfWork};
+use board_domain::{CardStatus, CardType, Id, Priority, UnitOfWork};
 use rmcp::{
     handler::server::{tool::ToolRouter, wrapper::Parameters},
     model::{CallToolResult, Content, ServerCapabilities, ServerInfo},
@@ -62,6 +62,10 @@ pub struct CreateCardRequest {
     pub description: Option<String>,
     /// Priority: low, medium, high, critical
     pub priority: Option<String>,
+    /// Card type: epic, feature, story, task, bug
+    pub card_type: Option<String>,
+    /// Parent card ID for hierarchy
+    pub parent_id: Option<String>,
     /// Assignee identifier
     pub assignee: Option<String>,
 }
@@ -78,6 +82,10 @@ pub struct UpdateCardRequest {
     pub priority: Option<String>,
     /// New status: active, blocked, completed, archived (optional)
     pub status: Option<String>,
+    /// New card type: epic, feature, story, task, bug (optional)
+    pub card_type: Option<String>,
+    /// New parent card ID (optional, use empty string to clear parent)
+    pub parent_id: Option<String>,
     /// New assignee (optional, use empty string to unassign)
     pub assignee: Option<String>,
 }
@@ -169,10 +177,13 @@ struct ColumnSummary {
 #[derive(Debug, Serialize)]
 struct CardSummary {
     id: String,
+    short_id: i32,
     title: String,
     column_id: String,
+    card_type: String,
     priority: String,
     status: String,
+    parent_id: Option<String>,
     assignee: Option<String>,
 }
 
@@ -285,10 +296,13 @@ impl BoardMcpServer {
                 .into_iter()
                 .map(|c| CardSummary {
                     id: c.id.to_string(),
+                    short_id: c.short_id,
                     title: c.title,
                     column_id: c.column_id.to_string(),
+                    card_type: c.card_type.to_string(),
                     priority: c.priority.to_string(),
                     status: c.status.to_string(),
+                    parent_id: c.parent_id.map(|id| id.to_string()),
                     assignee: c.assignee,
                 })
                 .collect(),
@@ -348,11 +362,27 @@ impl BoardMcpServer {
             .transpose()
             .map_err(|e| McpError::invalid_params(format!("Invalid priority: {}", e), None))?;
 
+        let card_type = req
+            .card_type
+            .as_ref()
+            .map(|t| t.parse::<CardType>())
+            .transpose()
+            .map_err(|e| McpError::invalid_params(format!("Invalid card_type: {}", e), None))?;
+
+        let parent_id = req
+            .parent_id
+            .as_ref()
+            .map(|p| p.parse::<Id>())
+            .transpose()
+            .map_err(|e| McpError::invalid_params(format!("Invalid parent_id: {}", e), None))?;
+
         let cmd = CreateCardCommand {
             column_id,
             title: req.title.clone(),
             description: req.description,
             priority,
+            card_type,
+            parent_id,
             assignee: req.assignee,
             actor: "mcp-agent".to_string(),
         };
@@ -365,10 +395,13 @@ impl BoardMcpServer {
 
         let summary = CardSummary {
             id: card.id.to_string(),
+            short_id: card.short_id,
             title: card.title,
             column_id: card.column_id.to_string(),
+            card_type: card.card_type.to_string(),
             priority: card.priority.to_string(),
             status: card.status.to_string(),
+            parent_id: card.parent_id.map(|id| id.to_string()),
             assignee: card.assignee,
         };
 
@@ -401,11 +434,14 @@ impl BoardMcpServer {
         #[derive(Serialize)]
         struct CardDetail {
             id: String,
+            short_id: i32,
             title: String,
             description: Option<String>,
             column_id: String,
+            card_type: String,
             priority: String,
             status: String,
+            parent_id: Option<String>,
             assignee: Option<String>,
             created_at: String,
             updated_at: String,
@@ -413,11 +449,14 @@ impl BoardMcpServer {
 
         let detail = CardDetail {
             id: card.id.to_string(),
+            short_id: card.short_id,
             title: card.title,
             description: card.description,
             column_id: card.column_id.to_string(),
+            card_type: card.card_type.to_string(),
             priority: card.priority.to_string(),
             status: card.status.to_string(),
+            parent_id: card.parent_id.map(|id| id.to_string()),
             assignee: card.assignee,
             created_at: card.created_at.to_rfc3339(),
             updated_at: card.updated_at.to_rfc3339(),
@@ -453,6 +492,31 @@ impl BoardMcpServer {
             .transpose()
             .map_err(|e| McpError::invalid_params(format!("Invalid status: {}", e), None))?;
 
+        let card_type = req
+            .card_type
+            .as_ref()
+            .map(|t| t.parse::<CardType>())
+            .transpose()
+            .map_err(|e| McpError::invalid_params(format!("Invalid card_type: {}", e), None))?;
+
+        // Handle parent_id: Some("") means clear parent, Some(value) means set parent, None means no change
+        let parent_id = req.parent_id.map(|p| {
+            if p.is_empty() {
+                None
+            } else {
+                Some(p.parse::<Id>().map_err(|e| {
+                    McpError::invalid_params(format!("Invalid parent_id: {}", e), None)
+                }))
+            }
+        });
+        // Flatten Result<Option<Id>, McpError> to Option<Option<Id>>
+        let parent_id = match parent_id {
+            None => None,
+            Some(None) => Some(None),
+            Some(Some(Ok(id))) => Some(Some(id)),
+            Some(Some(Err(e))) => return Err(e),
+        };
+
         // Handle assignee: Some("") means unassign, Some(value) means assign, None means no change
         let assignee = req.assignee.map(|a| if a.is_empty() { None } else { Some(a) });
 
@@ -461,6 +525,8 @@ impl BoardMcpServer {
             description: req.description.map(Some),
             priority,
             status,
+            card_type,
+            parent_id,
             assignee,
         };
 
@@ -472,10 +538,13 @@ impl BoardMcpServer {
 
         let summary = CardSummary {
             id: card.id.to_string(),
+            short_id: card.short_id,
             title: card.title,
             column_id: card.column_id.to_string(),
+            card_type: card.card_type.to_string(),
             priority: card.priority.to_string(),
             status: card.status.to_string(),
+            parent_id: card.parent_id.map(|id| id.to_string()),
             assignee: card.assignee,
         };
 
@@ -539,10 +608,13 @@ impl BoardMcpServer {
             .into_iter()
             .map(|c| CardSummary {
                 id: c.id.to_string(),
+                short_id: c.short_id,
                 title: c.title,
                 column_id: c.column_id.to_string(),
+                card_type: c.card_type.to_string(),
                 priority: c.priority.to_string(),
                 status: c.status.to_string(),
+                parent_id: c.parent_id.map(|id| id.to_string()),
                 assignee: c.assignee,
             })
             .collect();

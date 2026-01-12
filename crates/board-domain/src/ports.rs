@@ -19,6 +19,9 @@ pub enum RepoError {
     #[error("constraint violation: {0}")]
     Constraint(String),
 
+    #[error("validation error: {0}")]
+    Validation(String),
+
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -64,6 +67,8 @@ pub struct CardQuery {
 pub trait CardRepository: Send + Sync {
     async fn create(&self, card: &Card) -> RepoResult<()>;
     async fn get_by_id(&self, id: Id) -> RepoResult<Option<Card>>;
+    async fn get_by_short_id(&self, board_id: Id, short_id: i32) -> RepoResult<Option<Card>>;
+    async fn get_next_short_id(&self, board_id: Id) -> RepoResult<i32>;
     async fn list_by_column(&self, column_id: Id) -> RepoResult<Vec<Card>>;
     async fn list_by_board(&self, board_id: Id) -> RepoResult<Vec<Card>>;
     async fn update(&self, card: &Card) -> RepoResult<()>;

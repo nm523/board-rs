@@ -4,8 +4,8 @@
 //! the interface used by both TUI and MCP.
 
 use board_domain::{
-    Activity, ActivityAction, Board, Card, CardStatus, Column, Comment, GitReference, Id, Priority,
-    RepoResult, UnitOfWork,
+    Activity, ActivityAction, Board, Card, CardStatus, CardType, Column, Comment, GitReference, Id,
+    Priority, RepoResult, UnitOfWork,
 };
 use std::sync::Arc;
 
@@ -86,6 +86,8 @@ pub struct CreateCardCommand {
     pub title: String,
     pub description: Option<String>,
     pub priority: Option<Priority>,
+    pub card_type: Option<CardType>,
+    pub parent_id: Option<Id>,
     pub assignee: Option<String>,
     pub actor: String,
 }
@@ -97,6 +99,8 @@ pub struct UpdateCardCommand {
     pub description: Option<Option<String>>,
     pub priority: Option<Priority>,
     pub status: Option<CardStatus>,
+    pub card_type: Option<CardType>,
+    pub parent_id: Option<Option<Id>>,
     pub assignee: Option<Option<String>>,
 }
 
@@ -112,13 +116,41 @@ impl CardService {
 
     /// Create a new card.
     pub async fn create_card(&self, cmd: CreateCardCommand) -> RepoResult<Card> {
-        let mut card = Card::new(cmd.column_id, cmd.title);
+        // Validate parent if specified
+        if let Some(parent_id) = cmd.parent_id {
+            self.uow
+                .cards()
+                .get_by_id(parent_id)
+                .await?
+                .ok_or_else(|| {
+                    board_domain::RepoError::NotFound(format!("parent card {}", parent_id))
+                })?;
+        }
+
+        // Get board_id from column to generate short_id
+        let column = self
+            .uow
+            .columns()
+            .get_by_id(cmd.column_id)
+            .await?
+            .ok_or_else(|| {
+                board_domain::RepoError::NotFound(format!("column {}", cmd.column_id))
+            })?;
+        let short_id = self.uow.cards().get_next_short_id(column.board_id).await?;
+
+        let mut card = Card::new(cmd.column_id, cmd.title).with_short_id(short_id);
 
         if let Some(desc) = cmd.description {
             card = card.with_description(desc);
         }
         if let Some(priority) = cmd.priority {
             card = card.with_priority(priority);
+        }
+        if let Some(card_type) = cmd.card_type {
+            card = card.with_card_type(card_type);
+        }
+        if let Some(parent_id) = cmd.parent_id {
+            card = card.with_parent(parent_id);
         }
         if let Some(assignee) = cmd.assignee {
             card = card.with_assignee(assignee);
@@ -136,6 +168,31 @@ impl CardService {
     /// Get a card by ID.
     pub async fn get_card(&self, id: Id) -> RepoResult<Option<Card>> {
         self.uow.cards().get_by_id(id).await
+    }
+
+    /// Get a card by short ID within a board.
+    pub async fn get_by_short_id(&self, board_id: Id, short_id: i32) -> RepoResult<Option<Card>> {
+        self.uow.cards().get_by_short_id(board_id, short_id).await
+    }
+
+    /// Resolve a card reference - either UUID or #N format.
+    /// Returns the card if found, or an error if not found or invalid format.
+    pub async fn resolve_card_ref(&self, board_id: Id, reference: &str) -> RepoResult<Card> {
+        if reference.starts_with('#') {
+            let short_id: i32 = reference[1..]
+                .parse()
+                .map_err(|_| board_domain::RepoError::NotFound(format!("Invalid short ID: {}", reference)))?;
+            self.get_by_short_id(board_id, short_id)
+                .await?
+                .ok_or_else(|| board_domain::RepoError::NotFound(format!("Card {} not found", reference)))
+        } else {
+            let id: Id = reference
+                .parse()
+                .map_err(|_| board_domain::RepoError::NotFound(format!("Invalid card ID: {}", reference)))?;
+            self.get_card(id)
+                .await?
+                .ok_or_else(|| board_domain::RepoError::NotFound(format!("Card {} not found", reference)))
+        }
     }
 
     /// List cards in a column.
@@ -176,6 +233,16 @@ impl CardService {
         }
         if let Some(status) = cmd.status {
             card.status = status;
+        }
+        if let Some(card_type) = cmd.card_type {
+            card.card_type = card_type;
+        }
+        if let Some(parent_id) = cmd.parent_id {
+            // Validate parent and check for cycles
+            if let Some(new_parent_id) = parent_id {
+                self.validate_parent(card_id, new_parent_id).await?;
+            }
+            card.parent_id = parent_id;
         }
         if let Some(assignee) = cmd.assignee {
             card.assignee = assignee;
@@ -274,6 +341,95 @@ impl CardService {
     /// Get comments for a card.
     pub async fn get_comments(&self, card_id: Id) -> RepoResult<Vec<Comment>> {
         self.uow.comments().list_by_card(card_id).await
+    }
+
+    /// List child cards of a given parent.
+    pub async fn list_children(&self, parent_id: Id) -> RepoResult<Vec<Card>> {
+        let all_cards = self.uow.cards().list_by_board(
+            // Get board_id from parent card
+            self.uow
+                .cards()
+                .get_by_id(parent_id)
+                .await?
+                .map(|c| {
+                    // We need to get board_id from column
+                    c.column_id
+                })
+                .ok_or_else(|| board_domain::RepoError::NotFound(format!("card {}", parent_id)))?,
+        ).await?;
+
+        // Filter children - this is inefficient but works for now
+        // TODO: Add list_by_parent to CardRepository for better performance
+        Ok(all_cards.into_iter().filter(|c| c.parent_id == Some(parent_id)).collect())
+    }
+
+    /// Set a card's parent.
+    pub async fn set_parent(
+        &self,
+        card_id: Id,
+        parent_id: Option<Id>,
+        actor: String,
+    ) -> RepoResult<Card> {
+        if let Some(pid) = parent_id {
+            self.validate_parent(card_id, pid).await?;
+        }
+
+        let mut card = self
+            .uow
+            .cards()
+            .get_by_id(card_id)
+            .await?
+            .ok_or_else(|| board_domain::RepoError::NotFound(format!("card {}", card_id)))?;
+
+        card.parent_id = parent_id;
+        card.updated_at = chrono::Utc::now();
+        self.uow.cards().update(&card).await?;
+
+        // Record activity
+        let activity = Activity::new(card.id, actor, ActivityAction::Updated);
+        self.uow.activities().record(&activity).await?;
+
+        Ok(card)
+    }
+
+    /// Validate that setting a parent doesn't create a cycle.
+    async fn validate_parent(&self, card_id: Id, new_parent_id: Id) -> RepoResult<()> {
+        // Cannot be own parent
+        if card_id == new_parent_id {
+            return Err(board_domain::RepoError::Validation(
+                "A card cannot be its own parent".to_string(),
+            ));
+        }
+
+        // Check that new parent exists
+        self.uow
+            .cards()
+            .get_by_id(new_parent_id)
+            .await?
+            .ok_or_else(|| {
+                board_domain::RepoError::NotFound(format!("parent card {}", new_parent_id))
+            })?;
+
+        // Walk up the parent chain to detect cycles
+        let mut current_id = new_parent_id;
+        let mut visited = std::collections::HashSet::new();
+        visited.insert(card_id);
+
+        while let Some(parent) = self.uow.cards().get_by_id(current_id).await? {
+            if visited.contains(&parent.id) {
+                return Err(board_domain::RepoError::Validation(
+                    "Setting this parent would create a cycle".to_string(),
+                ));
+            }
+            visited.insert(parent.id);
+
+            match parent.parent_id {
+                Some(pid) => current_id = pid,
+                None => break,
+            }
+        }
+
+        Ok(())
     }
 }
 

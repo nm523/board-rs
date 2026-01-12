@@ -1,11 +1,32 @@
 //! CLI entry point for board-rs.
 
 use board_app::{BoardService, CardService, ColumnService, CreateCardCommand, GitService};
-use board_domain::{Id, Priority};
+use board_domain::{CardType, Id, Priority};
 use board_sqlite::{init_database, SqliteUnitOfWork};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// Resolve a card reference - either UUID or #N format (requires board_id for #N)
+async fn resolve_card_ref(
+    card_service: &CardService,
+    reference: &str,
+    board_id: Option<Id>,
+) -> Result<Id, Box<dyn std::error::Error>> {
+    if reference.starts_with('#') {
+        let board_id = board_id.ok_or("Board ID is required when using #N format")?;
+        let short_id: i32 = reference[1..]
+            .parse()
+            .map_err(|_| format!("Invalid short ID: {}", reference))?;
+        let card = card_service
+            .get_by_short_id(board_id, short_id)
+            .await?
+            .ok_or_else(|| format!("Card {} not found on this board", reference))?;
+        Ok(card.id)
+    } else {
+        Ok(reference.parse()?)
+    }
+}
 
 fn default_database_path() -> PathBuf {
     // Check for BOARD_DATABASE environment variable
@@ -109,9 +130,33 @@ enum CardCommands {
         /// Priority (low, medium, high, critical)
         #[arg(short, long, default_value = "medium")]
         priority: String,
+        /// Card type (epic, feature, story, task, bug)
+        #[arg(short = 't', long = "type", default_value = "task")]
+        card_type: String,
+        /// Parent card ID
+        #[arg(long)]
+        parent: Option<String>,
         /// Assignee
         #[arg(short, long)]
         assignee: Option<String>,
+    },
+    /// Set a card's parent
+    SetParent {
+        /// Card ID (UUID or #N with --board)
+        card_id: String,
+        /// Parent card ID (or "none" to clear)
+        parent: String,
+        /// Board ID (required when using #N format)
+        #[arg(short, long)]
+        board: Option<String>,
+    },
+    /// List child cards
+    Children {
+        /// Parent card ID (UUID or #N with --board)
+        card_id: String,
+        /// Board ID (required when using #N format)
+        #[arg(short, long)]
+        board: Option<String>,
     },
     /// List cards in a column or board
     List {
@@ -124,23 +169,32 @@ enum CardCommands {
     },
     /// Show card details
     Show {
-        /// Card ID
+        /// Card ID (UUID or #N with --board)
         id: String,
+        /// Board ID (required when using #N format)
+        #[arg(short, long)]
+        board: Option<String>,
     },
     /// Move a card to a different column
     Move {
-        /// Card ID
+        /// Card ID (UUID or #N with --board)
         card_id: String,
         /// Target column ID
         column_id: String,
         /// Position in the column (0 = top)
         #[arg(short, long, default_value = "0")]
         position: i32,
+        /// Board ID (required when using #N format)
+        #[arg(long)]
+        board: Option<String>,
     },
     /// Delete a card
     Delete {
-        /// Card ID
+        /// Card ID (UUID or #N with --board)
         id: String,
+        /// Board ID (required when using #N format)
+        #[arg(short, long)]
+        board: Option<String>,
     },
 }
 
@@ -148,18 +202,24 @@ enum CardCommands {
 enum GitCommands {
     /// Link a git commit to a card
     Link {
-        /// Card ID
+        /// Card ID (UUID or #N with --board)
         card_id: String,
         /// Git commit hash
         commit_hash: String,
         /// Branch name (optional)
         #[arg(short, long)]
         branch: Option<String>,
+        /// Board ID (required when using #N format)
+        #[arg(long)]
+        board: Option<String>,
     },
     /// List git commits linked to a card
     List {
-        /// Card ID
+        /// Card ID (UUID or #N with --board)
         card_id: String,
+        /// Board ID (required when using #N format)
+        #[arg(short, long)]
+        board: Option<String>,
     },
     /// Unlink a git reference from a card
     Unlink {
@@ -240,9 +300,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     Priority::Low => "",
                                 };
                                 println!(
-                                    "  [{:^3}] {} - {}",
+                                    "  #{:<3} [{}] [{:^3}] {}",
+                                    card.short_id,
+                                    card.card_type.short(),
                                     priority_marker,
-                                    truncate(&card.id.to_string(), 8),
                                     card.title
                                 );
                             }
@@ -281,22 +342,64 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 title,
                 description,
                 priority,
+                card_type,
+                parent,
                 assignee,
             } => {
                 let column_id: Id = column_id.parse()?;
                 let priority: Priority = priority.parse().map_err(|e: String| e)?;
+                let card_type: CardType = card_type.parse().map_err(|e: String| e)?;
+                let parent_id: Option<Id> = parent
+                    .map(|p| p.parse())
+                    .transpose()?;
 
                 let cmd = CreateCardCommand {
                     column_id,
                     title: title.clone(),
                     description,
                     priority: Some(priority),
+                    card_type: Some(card_type),
+                    parent_id,
                     assignee,
                     actor: "cli".to_string(),
                 };
 
                 let card = card_service.create_card(cmd).await?;
-                println!("Created card: {} ({})", title, card.id);
+                println!("Created [{}] card: {} ({})", card.card_type.short(), title, card.id);
+            }
+            CardCommands::SetParent { card_id, parent, board } => {
+                let board_id: Option<Id> = board.map(|b| b.parse()).transpose()?;
+                let card_id = resolve_card_ref(&card_service, &card_id, board_id).await?;
+                let parent_id = if parent.to_lowercase() == "none" {
+                    None
+                } else {
+                    Some(resolve_card_ref(&card_service, &parent, board_id).await?)
+                };
+                let card = card_service.set_parent(card_id, parent_id, "cli".to_string()).await?;
+                match card.parent_id {
+                    Some(pid) => println!("Set parent of #{} to {}", card.short_id, pid),
+                    None => println!("Cleared parent of #{}", card.short_id),
+                }
+            }
+            CardCommands::Children { card_id, board } => {
+                let board_id: Option<Id> = board.map(|b| b.parse()).transpose()?;
+                let card_id = resolve_card_ref(&card_service, &card_id, board_id).await?;
+                let children = card_service.list_children(card_id).await?;
+                if children.is_empty() {
+                    println!("No child cards found.");
+                } else {
+                    println!("{:<6} {:<5} {:<10} {}", "#ID", "TYPE", "STATUS", "TITLE");
+                    println!("{}", "-".repeat(80));
+                    for card in children {
+                        println!(
+                            "#{:<5} [{}]   {:<10} {}",
+                            card.short_id,
+                            card.card_type.short(),
+                            card.status,
+                            truncate(&card.title, 30)
+                        );
+                    }
+                }
             }
             CardCommands::List { board_id, column_id } => {
                 let cards = if let Some(col_id) = column_id {
@@ -314,14 +417,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!("No cards found.");
                 } else {
                     println!(
-                        "{:<38} {:<8} {:<10} {}",
-                        "ID", "PRIORITY", "STATUS", "TITLE"
+                        "{:<6} {:<5} {:<8} {:<10} {}",
+                        "#ID", "TYPE", "PRIORITY", "STATUS", "TITLE"
                     );
                     println!("{}", "-".repeat(90));
                     for card in cards {
                         println!(
-                            "{:<38} {:<8} {:<10} {}",
-                            card.id,
+                            "#{:<5} [{}]   {:<8} {:<10} {}",
+                            card.short_id,
+                            card.card_type.short(),
                             card.priority.to_string(),
                             card.status.to_string(),
                             truncate(&card.title, 40)
@@ -329,11 +433,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
-            CardCommands::Show { id } => {
-                let card_id: Id = id.parse()?;
+            CardCommands::Show { id, board } => {
+                let board_id: Option<Id> = board.map(|b| b.parse()).transpose()?;
+                let card_id = resolve_card_ref(&card_service, &id, board_id).await?;
                 match card_service.get_card(card_id).await? {
                     Some(card) => {
-                        println!("Card: {}", card.id);
+                        println!("Card: #{} ({})", card.short_id, card.id);
+                        println!("Type: {}", card.card_type);
                         println!("Title: {}", card.title);
                         println!("Priority: {}", card.priority);
                         println!("Status: {}", card.status);
@@ -342,6 +448,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         if let Some(assignee) = &card.assignee {
                             println!("Assignee: {}", assignee);
+                        }
+                        if let Some(parent) = &card.parent_id {
+                            println!("Parent: {}", parent);
                         }
                         println!("Created: {}", card.created_at.format("%Y-%m-%d %H:%M"));
                         println!("Updated: {}", card.updated_at.format("%Y-%m-%d %H:%M"));
@@ -355,16 +464,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 card_id,
                 column_id,
                 position,
+                board,
             } => {
-                let card_id: Id = card_id.parse()?;
+                let board_id: Option<Id> = board.map(|b| b.parse()).transpose()?;
+                let resolved_card_id = resolve_card_ref(&card_service, &card_id, board_id).await?;
                 let column_id: Id = column_id.parse()?;
                 card_service
-                    .move_card(card_id, column_id, position, "cli".to_string())
+                    .move_card(resolved_card_id, column_id, position, "cli".to_string())
                     .await?;
                 println!("Moved card {} to column {}", card_id, column_id);
             }
-            CardCommands::Delete { id } => {
-                let card_id: Id = id.parse()?;
+            CardCommands::Delete { id, board } => {
+                let board_id: Option<Id> = board.map(|b| b.parse()).transpose()?;
+                let card_id = resolve_card_ref(&card_service, &id, board_id).await?;
                 card_service.delete_card(card_id).await?;
                 println!("Deleted card: {}", id);
             }
@@ -374,10 +486,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 card_id,
                 commit_hash,
                 branch,
+                board,
             } => {
-                let card_id: Id = card_id.parse()?;
+                let board_id: Option<Id> = board.map(|b| b.parse()).transpose()?;
+                let resolved_card_id = resolve_card_ref(&card_service, &card_id, board_id).await?;
                 let git_ref = git_service
-                    .link_commit(card_id, commit_hash.clone(), branch.clone(), "cli".to_string())
+                    .link_commit(resolved_card_id, commit_hash.clone(), branch.clone(), "cli".to_string())
                     .await?;
                 println!(
                     "Linked commit {} to card {}",
@@ -387,9 +501,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!("Branch: {}", branch);
                 }
             }
-            GitCommands::List { card_id } => {
-                let card_id: Id = card_id.parse()?;
-                let refs = git_service.list_commits(card_id).await?;
+            GitCommands::List { card_id, board } => {
+                let board_id: Option<Id> = board.map(|b| b.parse()).transpose()?;
+                let resolved_card_id = resolve_card_ref(&card_service, &card_id, board_id).await?;
+                let refs = git_service.list_commits(resolved_card_id).await?;
                 if refs.is_empty() {
                     println!("No git references found for this card.");
                 } else {

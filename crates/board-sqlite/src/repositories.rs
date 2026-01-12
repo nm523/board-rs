@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use board_domain::{
     Activity, ActivityAction, ActivityRepository, Board, BoardRepository, Card, CardQuery,
-    CardRepository, ChecklistItem, ChecklistRepository, Column, ColumnRepository, Comment,
+    CardRepository, CardType, ChecklistItem, ChecklistRepository, Column, ColumnRepository, Comment,
     CommentRepository, GitReference, GitReferenceRepository, Id, Label, LabelRepository,
     RepoError, RepoResult, UnitOfWork,
 };
@@ -296,11 +296,14 @@ impl ColumnRepository for SqliteColumnRepository {
 struct CardRow {
     id: String,
     column_id: String,
+    short_id: Option<i32>,
     title: String,
     description: Option<String>,
     position: i32,
     priority: String,
     status: String,
+    card_type: String,
+    parent_id: Option<String>,
     assignee: Option<String>,
     due_date: Option<String>,
     created_at: String,
@@ -314,11 +317,14 @@ impl TryFrom<CardRow> for Card {
         Ok(Card {
             id: row.id.parse().map_err(|e| RepoError::Internal(format!("{}", e)))?,
             column_id: row.column_id.parse().map_err(|e| RepoError::Internal(format!("{}", e)))?,
+            short_id: row.short_id.unwrap_or(0),
             title: row.title,
             description: row.description,
             position: row.position,
             priority: row.priority.parse().map_err(|e| RepoError::Internal(format!("{}", e)))?,
             status: row.status.parse().map_err(|e| RepoError::Internal(format!("{}", e)))?,
+            card_type: row.card_type.parse().map_err(|e| RepoError::Internal(format!("{}", e)))?,
+            parent_id: row.parent_id.map(|p| p.parse()).transpose().map_err(|e| RepoError::Internal(format!("{}", e)))?,
             assignee: row.assignee,
             due_date: row.due_date.as_ref().map(|d| parse_datetime(d)).transpose()?,
             created_at: parse_datetime(&row.created_at)?,
@@ -342,16 +348,19 @@ impl CardRepository for SqliteCardRepository {
     async fn create(&self, card: &Card) -> RepoResult<()> {
         sqlx::query(
             r#"INSERT INTO cards
-               (id, column_id, title, description, position, priority, status, assignee, due_date, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
+               (id, column_id, short_id, title, description, position, priority, status, card_type, parent_id, assignee, due_date, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
         )
         .bind(card.id.to_string())
         .bind(card.column_id.to_string())
+        .bind(card.short_id)
         .bind(&card.title)
         .bind(&card.description)
         .bind(card.position)
         .bind(card.priority.to_string())
         .bind(card.status.to_string())
+        .bind(card.card_type.to_string())
+        .bind(card.parent_id.map(|p| p.to_string()))
         .bind(&card.assignee)
         .bind(card.due_date.map(|d| d.to_rfc3339()))
         .bind(card.created_at.to_rfc3339())
@@ -371,6 +380,35 @@ impl CardRepository for SqliteCardRepository {
             .map_err(|e| RepoError::Database(e.to_string()))?;
 
         row.map(Card::try_from).transpose()
+    }
+
+    async fn get_by_short_id(&self, board_id: Id, short_id: i32) -> RepoResult<Option<Card>> {
+        let row: Option<CardRow> = sqlx::query_as(
+            r#"SELECT cards.* FROM cards
+               INNER JOIN columns ON cards.column_id = columns.id
+               WHERE columns.board_id = ? AND cards.short_id = ?"#,
+        )
+        .bind(board_id.to_string())
+        .bind(short_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| RepoError::Database(e.to_string()))?;
+
+        row.map(Card::try_from).transpose()
+    }
+
+    async fn get_next_short_id(&self, board_id: Id) -> RepoResult<i32> {
+        let result: (i32,) = sqlx::query_as(
+            r#"SELECT COALESCE(MAX(cards.short_id), 0) + 1 FROM cards
+               INNER JOIN columns ON cards.column_id = columns.id
+               WHERE columns.board_id = ?"#,
+        )
+        .bind(board_id.to_string())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| RepoError::Database(e.to_string()))?;
+
+        Ok(result.0)
     }
 
     async fn list_by_column(&self, column_id: Id) -> RepoResult<Vec<Card>> {
@@ -403,7 +441,8 @@ impl CardRepository for SqliteCardRepository {
         sqlx::query(
             r#"UPDATE cards SET
                column_id = ?, title = ?, description = ?, position = ?,
-               priority = ?, status = ?, assignee = ?, due_date = ?, updated_at = ?
+               priority = ?, status = ?, card_type = ?, parent_id = ?,
+               assignee = ?, due_date = ?, updated_at = ?
                WHERE id = ?"#,
         )
         .bind(card.column_id.to_string())
@@ -412,6 +451,8 @@ impl CardRepository for SqliteCardRepository {
         .bind(card.position)
         .bind(card.priority.to_string())
         .bind(card.status.to_string())
+        .bind(card.card_type.to_string())
+        .bind(card.parent_id.map(|p| p.to_string()))
         .bind(&card.assignee)
         .bind(card.due_date.map(|d| d.to_rfc3339()))
         .bind(card.updated_at.to_rfc3339())

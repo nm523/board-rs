@@ -116,6 +116,20 @@ fn render_board(frame: &mut Frame, app: &App, area: Rect) {
             .enumerate()
             .map(|(card_idx, card)| {
                 let is_selected = is_selected_column && card_idx == app.selected_card;
+
+                // Short ID prefix
+                let short_id_text = if card.short_id > 0 {
+                    format!("#{:<3} ", card.short_id)
+                } else {
+                    "     ".to_string()
+                };
+                let short_id_style = Style::default().fg(Color::DarkGray);
+
+                // Card type indicator
+                let type_indicator = format!("[{}] ", card.card_type.short());
+                let type_style = Style::default().fg(Color::Cyan);
+
+                // Priority indicator
                 let priority_indicator = match card.priority {
                     Priority::Critical => Span::styled("!!! ", Style::default().fg(Color::Red)),
                     Priority::High => Span::styled("!!  ", Style::default().fg(Color::Yellow)),
@@ -132,8 +146,15 @@ fn render_board(frame: &mut Frame, app: &App, area: Rect) {
                     Style::default()
                 };
 
-                let title = truncate(&card.title, column_areas[idx].width as usize - 8);
+                // Adjust title width for new prefixes: #NNN [T] !!! title
+                let prefix_len = 5 + 4 + 4; // "#NNN " + "[T] " + "!!! "
+                let available_width = column_areas[idx].width as usize;
+                let title_width = available_width.saturating_sub(prefix_len);
+                let title = truncate(&card.title, title_width);
+
                 ListItem::new(Line::from(vec![
+                    Span::styled(short_id_text, short_id_style),
+                    Span::styled(type_indicator, type_style),
                     priority_indicator,
                     Span::styled(title, title_style),
                 ]))
@@ -225,9 +246,17 @@ fn render_card_detail(frame: &mut Frame, app: &App) {
     let area = centered_rect(60, 60, frame.area());
     frame.render_widget(Clear, area);
 
+    // Card header with short_id and type
+    let card_header = if card.short_id > 0 {
+        format!("#{} [{}]", card.short_id, card.card_type.short())
+    } else {
+        format!("[{}]", card.card_type.short())
+    };
+
     let mut lines = vec![
         Line::from(vec![
-            Span::styled("Title: ", Style::default().add_modifier(Modifier::BOLD)),
+            Span::styled(card_header, Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Span::raw(" "),
             Span::raw(&card.title),
         ]),
         Line::from(""),
