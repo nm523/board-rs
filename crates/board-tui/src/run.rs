@@ -89,8 +89,10 @@ async fn execute_async_action(app: &mut App, action: AsyncAction) {
         AsyncAction::MoveCard(target) => app.move_card_to_column(target).await,
         AsyncAction::ConfirmAction => app.execute_confirmed_action().await,
         AsyncAction::RefreshBoard => app.refresh_board().await,
+        AsyncAction::LoadCardComments => app.load_card_comments().await,
         AsyncAction::LoadCardActivities => app.load_card_activities().await,
         AsyncAction::LoadCardGitRefs => app.load_card_git_refs().await,
+        AsyncAction::LoadCardChildren => app.load_card_children().await,
     };
 
     if let Err(e) = result {

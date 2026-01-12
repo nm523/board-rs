@@ -1,7 +1,7 @@
 //! UI rendering functions using ratatui.
 
 use crate::app::{App, AppMode, FullScreenTab, InputField};
-use board_domain::{Activity, ActivityAction, CardStatus, GitReference, Priority};
+use board_domain::{Activity, ActivityAction, CardStatus, Comment, GitReference, Priority};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
@@ -503,7 +503,7 @@ fn render_full_screen_card(frame: &mut Frame, app: &App, area: Rect) {
             render_description_tab(frame, card.description.as_deref(), app.fullscreen_scroll, chunks[3]);
         }
         FullScreenTab::Comments => {
-            render_placeholder_tab(frame, "Comments", "Press 'a' to add a comment (coming soon)", chunks[3]);
+            render_comments_tab(frame, &app.card_comments, app.fullscreen_scroll, chunks[3]);
         }
         FullScreenTab::History => {
             render_history_tab(frame, &app.card_activities, app.fullscreen_scroll, chunks[3]);
@@ -512,7 +512,7 @@ fn render_full_screen_card(frame: &mut Frame, app: &App, area: Rect) {
             render_git_refs_tab(frame, &app.card_git_refs, app.fullscreen_scroll, chunks[3]);
         }
         FullScreenTab::Children => {
-            render_placeholder_tab(frame, "Child Cards", "Sub-cards coming soon", chunks[3]);
+            render_children_tab(frame, app, chunks[3]);
         }
     }
 }
@@ -566,6 +566,49 @@ fn render_description_tab(frame: &mut Frame, description: Option<&str>, scroll: 
                 .borders(Borders::ALL),
         );
     frame.render_widget(description_block, area);
+}
+
+fn render_comments_tab(frame: &mut Frame, comments: &[Comment], scroll: usize, area: Rect) {
+    if comments.is_empty() {
+        render_placeholder_tab(frame, "Comments", "No comments yet", area);
+        return;
+    }
+
+    let mut lines: Vec<Line> = Vec::new();
+    for comment in comments.iter().skip(scroll) {
+        let timestamp = comment.created_at.format("%Y-%m-%d %H:%M").to_string();
+
+        // Header line: author · timestamp
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("  {} ", comment.author),
+                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("· {}", timestamp),
+                Style::default().fg(Color::DarkGray),
+            ),
+        ]));
+
+        // Content lines (indented)
+        for content_line in comment.content.lines() {
+            lines.push(Line::from(vec![
+                Span::raw("    "),
+                Span::raw(content_line),
+            ]));
+        }
+
+        // Blank line between comments
+        lines.push(Line::from(""));
+    }
+
+    let content = Paragraph::new(lines)
+        .block(
+            Block::default()
+                .title(format!(" Comments ({}) ", comments.len()))
+                .borders(Borders::ALL),
+        );
+    frame.render_widget(content, area);
 }
 
 fn render_placeholder_tab(frame: &mut Frame, title: &str, message: &str, area: Rect) {
@@ -645,6 +688,68 @@ fn format_activity_action(action: &ActivityAction) -> String {
             format!("Unlinked commit {}", &commit_hash[..7.min(commit_hash.len())])
         }
     }
+}
+
+fn render_children_tab(frame: &mut Frame, app: &App, area: Rect) {
+    let children = &app.card_children;
+
+    if children.is_empty() {
+        render_placeholder_tab(frame, "Child Cards", "No child cards", area);
+        return;
+    }
+
+    // Calculate completion stats
+    let completed = children.iter().filter(|c| c.status == CardStatus::Completed).count();
+    let total = children.len();
+
+    // Get column names for display
+    let column_names: std::collections::HashMap<_, _> = app
+        .board_view
+        .as_ref()
+        .map(|v| v.columns.iter().map(|c| (c.id, c.name.as_str())).collect())
+        .unwrap_or_default();
+
+    let lines: Vec<Line> = children
+        .iter()
+        .skip(app.fullscreen_scroll)
+        .map(|child| {
+            let status_indicator = if child.status == CardStatus::Completed {
+                Span::styled("✓ ", Style::default().fg(Color::Green))
+            } else {
+                Span::raw("  ")
+            };
+
+            let column_name = column_names.get(&child.column_id).unwrap_or(&"?");
+
+            Line::from(vec![
+                Span::raw("  "),
+                Span::styled(
+                    format!("#{:<3}", child.short_id),
+                    Style::default().fg(Color::DarkGray),
+                ),
+                Span::styled(
+                    format!("[{}] ", child.card_type.short()),
+                    Style::default().fg(Color::Cyan),
+                ),
+                status_indicator,
+                Span::raw(truncate(&child.title, 40)),
+                Span::raw("  "),
+                Span::styled(
+                    format!("{:<12}", column_name),
+                    Style::default().fg(Color::Yellow),
+                ),
+            ])
+        })
+        .collect();
+
+    let title = format!(" Child Cards ({}/{} complete) ", completed, total);
+    let content = Paragraph::new(lines)
+        .block(
+            Block::default()
+                .title(title)
+                .borders(Borders::ALL),
+        );
+    frame.render_widget(content, area);
 }
 
 fn render_git_refs_tab(frame: &mut Frame, refs: &[GitReference], scroll: usize, area: Rect) {

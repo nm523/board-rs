@@ -20,8 +20,10 @@ pub enum AsyncAction {
     MoveCard(usize),
     ConfirmAction,
     RefreshBoard,
+    LoadCardComments,
     LoadCardActivities,
     LoadCardGitRefs,
+    LoadCardChildren,
 }
 
 /// Handle a key event based on current mode.
@@ -228,6 +230,7 @@ fn handle_full_screen_card_mode(app: &mut App, key: KeyEvent) -> EventResult {
         KeyCode::Char('c') => {
             app.fullscreen_tab = FullScreenTab::Comments;
             app.fullscreen_scroll = 0;
+            return EventResult::AsyncAction(AsyncAction::LoadCardComments);
         }
         KeyCode::Char('h') => {
             app.fullscreen_tab = FullScreenTab::History;
@@ -242,6 +245,7 @@ fn handle_full_screen_card_mode(app: &mut App, key: KeyEvent) -> EventResult {
         KeyCode::Char('s') => {
             app.fullscreen_tab = FullScreenTab::Children;
             app.fullscreen_scroll = 0;
+            return EventResult::AsyncAction(AsyncAction::LoadCardChildren);
         }
 
         // Scroll

@@ -1,7 +1,7 @@
 //! Application state and logic for the TUI.
 
 use board_app::{BoardService, BoardView, CardService, ColumnService, CreateCardCommand, GitService, UpdateCardCommand};
-use board_domain::{Activity, Card, Column, GitReference, Id, Priority, UnitOfWork};
+use board_domain::{Activity, Card, Column, Comment, GitReference, Id, Priority, UnitOfWork};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -99,10 +99,14 @@ pub struct App {
     pub fullscreen_section: EditorSection,
     /// Full-screen editor active tab
     pub fullscreen_tab: FullScreenTab,
+    /// Cached comments for current card
+    pub card_comments: Vec<Comment>,
     /// Cached activities for current card
     pub card_activities: Vec<Activity>,
     /// Cached git refs for current card
     pub card_git_refs: Vec<GitReference>,
+    /// Cached child cards for current card
+    pub card_children: Vec<Card>,
 
     // Services
     board_service: BoardService,
@@ -144,8 +148,10 @@ impl App {
             fullscreen_scroll: 0,
             fullscreen_section: EditorSection::default(),
             fullscreen_tab: FullScreenTab::default(),
+            card_comments: Vec::new(),
             card_activities: Vec::new(),
             card_git_refs: Vec::new(),
+            card_children: Vec::new(),
             board_service: BoardService::new(uow.clone()),
             card_service: CardService::new(uow.clone()),
             column_service: ColumnService::new(uow.clone()),
@@ -359,6 +365,23 @@ impl App {
         self.fullscreen_scroll = self.fullscreen_scroll.saturating_add(1);
     }
 
+    /// Load comments for the selected card.
+    pub async fn load_card_comments(&mut self) -> Result<(), String> {
+        if let Some(card) = self.selected_card_data() {
+            let card_id = card.id;
+            match self.card_service.get_comments(card_id).await {
+                Ok(comments) => {
+                    self.card_comments = comments;
+                    Ok(())
+                }
+                Err(e) => Err(format!("Failed to load comments: {}", e)),
+            }
+        } else {
+            self.card_comments.clear();
+            Ok(())
+        }
+    }
+
     /// Load activities for the selected card.
     pub async fn load_card_activities(&mut self) -> Result<(), String> {
         if let Some(card) = self.selected_card_data() {
@@ -389,6 +412,23 @@ impl App {
             }
         } else {
             self.card_git_refs.clear();
+            Ok(())
+        }
+    }
+
+    /// Load child cards for the selected card.
+    pub async fn load_card_children(&mut self) -> Result<(), String> {
+        if let Some(card) = self.selected_card_data() {
+            let card_id = card.id;
+            match self.card_service.list_children(card_id).await {
+                Ok(children) => {
+                    self.card_children = children;
+                    Ok(())
+                }
+                Err(e) => Err(format!("Failed to load children: {}", e)),
+            }
+        } else {
+            self.card_children.clear();
             Ok(())
         }
     }
