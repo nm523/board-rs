@@ -1,6 +1,6 @@
 //! Keyboard event handling.
 
-use crate::app::{App, AppMode, InputField};
+use crate::app::{App, AppMode, FullScreenTab, InputField};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// Result of handling an event.
@@ -216,6 +216,28 @@ fn handle_full_screen_card_mode(app: &mut App, key: KeyEvent) -> EventResult {
         // Exit
         KeyCode::Char('q') | KeyCode::Esc => {
             app.mode = AppMode::Normal;
+        }
+
+        // Tab switching
+        KeyCode::Char('d') => {
+            app.fullscreen_tab = FullScreenTab::Description;
+            app.fullscreen_scroll = 0;
+        }
+        KeyCode::Char('c') => {
+            app.fullscreen_tab = FullScreenTab::Comments;
+            app.fullscreen_scroll = 0;
+        }
+        KeyCode::Char('h') => {
+            app.fullscreen_tab = FullScreenTab::History;
+            app.fullscreen_scroll = 0;
+        }
+        KeyCode::Char('g') => {
+            app.fullscreen_tab = FullScreenTab::GitRefs;
+            app.fullscreen_scroll = 0;
+        }
+        KeyCode::Char('s') => {
+            app.fullscreen_tab = FullScreenTab::Children;
+            app.fullscreen_scroll = 0;
         }
 
         // Scroll

@@ -34,12 +34,23 @@ pub enum InputField {
     Priority,
 }
 
-/// Section of the full-screen card editor.
+/// Section of the full-screen card editor (legacy, kept for compatibility).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EditorSection {
     #[default]
     Description,
     Properties,
+}
+
+/// Tab in the full-screen card editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FullScreenTab {
+    #[default]
+    Description,
+    Comments,
+    History,
+    GitRefs,
+    Children,
 }
 
 /// Application state.
@@ -84,8 +95,10 @@ pub struct App {
     pub last_refresh: Instant,
     /// Full-screen editor scroll offset
     pub fullscreen_scroll: usize,
-    /// Full-screen editor active section
+    /// Full-screen editor active section (legacy)
     pub fullscreen_section: EditorSection,
+    /// Full-screen editor active tab
+    pub fullscreen_tab: FullScreenTab,
 
     // Services
     board_service: BoardService,
@@ -125,6 +138,7 @@ impl App {
             last_refresh: Instant::now(),
             fullscreen_scroll: 0,
             fullscreen_section: EditorSection::default(),
+            fullscreen_tab: FullScreenTab::default(),
             board_service: BoardService::new(uow.clone()),
             card_service: CardService::new(uow.clone()),
             column_service: ColumnService::new(uow),
@@ -323,6 +337,7 @@ impl App {
             self.mode = AppMode::FullScreenCard;
             self.fullscreen_scroll = 0;
             self.fullscreen_section = EditorSection::Description;
+            self.fullscreen_tab = FullScreenTab::Description;
         }
     }
 

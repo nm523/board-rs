@@ -1,6 +1,6 @@
 //! UI rendering functions using ratatui.
 
-use crate::app::{App, AppMode, InputField};
+use crate::app::{App, AppMode, FullScreenTab, InputField};
 use board_domain::{CardStatus, Priority};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
@@ -224,7 +224,7 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
         AppMode::MoveCard => "h/l: select column | Enter: move | Esc: cancel",
         AppMode::BoardSelect => "j/k: select | Enter: open | q: quit",
         AppMode::Confirm => "y: confirm | n/Esc: cancel",
-        AppMode::FullScreenCard => "j/k: scroll | e: edit | m: move | q/Esc: back",
+        AppMode::FullScreenCard => "d/c/h/g/s: tabs | j/k: scroll | e: edit | m: move | q/Esc: back",
     };
 
     let message = app.message.as_deref().unwrap_or(help_text);
@@ -436,13 +436,14 @@ fn render_full_screen_card(frame: &mut Frame, app: &App, area: Rect) {
         return;
     };
 
-    // Layout: Title bar | Metadata | Description
+    // Layout: Title bar | Metadata | Tab bar | Content
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(3), // Title bar
             Constraint::Length(3), // Metadata row
-            Constraint::Min(0),    // Description
+            Constraint::Length(1), // Tab bar
+            Constraint::Min(0),    // Content
         ])
         .split(area);
 
@@ -492,11 +493,68 @@ fn render_full_screen_card(frame: &mut Frame, app: &App, area: Rect) {
     .block(Block::default().borders(Borders::ALL));
     frame.render_widget(metadata, chunks[1]);
 
-    // Description area with scroll support
-    let description = card.description.as_deref().unwrap_or("No description.");
+    // Tab bar
+    let tab_bar = render_tab_bar(app.fullscreen_tab);
+    frame.render_widget(tab_bar, chunks[2]);
+
+    // Content based on selected tab
+    match app.fullscreen_tab {
+        FullScreenTab::Description => {
+            render_description_tab(frame, card.description.as_deref(), app.fullscreen_scroll, chunks[3]);
+        }
+        FullScreenTab::Comments => {
+            render_placeholder_tab(frame, "Comments", "Press 'a' to add a comment (coming soon)", chunks[3]);
+        }
+        FullScreenTab::History => {
+            render_placeholder_tab(frame, "History", "Activity history coming soon", chunks[3]);
+        }
+        FullScreenTab::GitRefs => {
+            render_placeholder_tab(frame, "Git References", "Git commit links coming soon", chunks[3]);
+        }
+        FullScreenTab::Children => {
+            render_placeholder_tab(frame, "Child Cards", "Sub-cards coming soon", chunks[3]);
+        }
+    }
+}
+
+fn render_tab_bar(active_tab: FullScreenTab) -> Paragraph<'static> {
+    let tabs = vec![
+        ("D", "escription", FullScreenTab::Description),
+        ("C", "omments", FullScreenTab::Comments),
+        ("H", "istory", FullScreenTab::History),
+        ("G", "it", FullScreenTab::GitRefs),
+        ("S", "ub-cards", FullScreenTab::Children),
+    ];
+
+    let mut spans = Vec::new();
+    for (i, (key, label, tab)) in tabs.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw("  "));
+        }
+
+        let is_active = *tab == active_tab;
+        if is_active {
+            spans.push(Span::styled(
+                format!("[{}]{}", key, label),
+                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            spans.push(Span::styled(
+                format!("[{}]", key),
+                Style::default().fg(Color::Yellow),
+            ));
+            spans.push(Span::styled(*label, Style::default().fg(Color::DarkGray)));
+        }
+    }
+
+    Paragraph::new(Line::from(spans)).style(Style::default())
+}
+
+fn render_description_tab(frame: &mut Frame, description: Option<&str>, scroll: usize, area: Rect) {
+    let description = description.unwrap_or("No description.");
     let desc_lines: Vec<Line> = description
         .lines()
-        .skip(app.fullscreen_scroll)
+        .skip(scroll)
         .map(|line| Line::from(line))
         .collect();
 
@@ -507,7 +565,23 @@ fn render_full_screen_card(frame: &mut Frame, app: &App, area: Rect) {
                 .title(" Description ")
                 .borders(Borders::ALL),
         );
-    frame.render_widget(description_block, chunks[2]);
+    frame.render_widget(description_block, area);
+}
+
+fn render_placeholder_tab(frame: &mut Frame, title: &str, message: &str, area: Rect) {
+    let content = Paragraph::new(vec![
+        Line::from(""),
+        Line::from(Span::styled(
+            message,
+            Style::default().fg(Color::DarkGray),
+        )),
+    ])
+    .block(
+        Block::default()
+            .title(format!(" {} ", title))
+            .borders(Borders::ALL),
+    );
+    frame.render_widget(content, area);
 }
 
 /// Create a centered rectangle.
