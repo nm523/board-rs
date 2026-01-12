@@ -1,7 +1,7 @@
 //! UI rendering functions using ratatui.
 
 use crate::app::{App, AppMode, FullScreenTab, InputField};
-use board_domain::{CardStatus, Priority};
+use board_domain::{Activity, ActivityAction, CardStatus, GitReference, Priority};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
@@ -506,10 +506,10 @@ fn render_full_screen_card(frame: &mut Frame, app: &App, area: Rect) {
             render_placeholder_tab(frame, "Comments", "Press 'a' to add a comment (coming soon)", chunks[3]);
         }
         FullScreenTab::History => {
-            render_placeholder_tab(frame, "History", "Activity history coming soon", chunks[3]);
+            render_history_tab(frame, &app.card_activities, app.fullscreen_scroll, chunks[3]);
         }
         FullScreenTab::GitRefs => {
-            render_placeholder_tab(frame, "Git References", "Git commit links coming soon", chunks[3]);
+            render_git_refs_tab(frame, &app.card_git_refs, app.fullscreen_scroll, chunks[3]);
         }
         FullScreenTab::Children => {
             render_placeholder_tab(frame, "Child Cards", "Sub-cards coming soon", chunks[3]);
@@ -581,6 +581,108 @@ fn render_placeholder_tab(frame: &mut Frame, title: &str, message: &str, area: R
             .title(format!(" {} ", title))
             .borders(Borders::ALL),
     );
+    frame.render_widget(content, area);
+}
+
+fn render_history_tab(frame: &mut Frame, activities: &[Activity], scroll: usize, area: Rect) {
+    if activities.is_empty() {
+        render_placeholder_tab(frame, "History", "No activity recorded yet", area);
+        return;
+    }
+
+    let lines: Vec<Line> = activities
+        .iter()
+        .skip(scroll)
+        .map(|activity| {
+            let timestamp = activity.created_at.format("%Y-%m-%d %H:%M").to_string();
+            let action_text = format_activity_action(&activity.action);
+
+            Line::from(vec![
+                Span::styled(
+                    format!("  {}  ", timestamp),
+                    Style::default().fg(Color::DarkGray),
+                ),
+                Span::styled(
+                    format!("{:<12}", activity.actor),
+                    Style::default().fg(Color::Cyan),
+                ),
+                Span::raw(action_text),
+            ])
+        })
+        .collect();
+
+    let content = Paragraph::new(lines)
+        .block(
+            Block::default()
+                .title(format!(" History ({}) ", activities.len()))
+                .borders(Borders::ALL),
+        );
+    frame.render_widget(content, area);
+}
+
+fn format_activity_action(action: &ActivityAction) -> String {
+    match action {
+        ActivityAction::Created => "Created card".to_string(),
+        ActivityAction::Updated => "Updated card".to_string(),
+        ActivityAction::Moved { .. } => "Moved card".to_string(),
+        ActivityAction::Commented => "Added comment".to_string(),
+        ActivityAction::LabelAdded { .. } => "Added label".to_string(),
+        ActivityAction::LabelRemoved { .. } => "Removed label".to_string(),
+        ActivityAction::AssigneeChanged { new_assignee, .. } => {
+            match new_assignee {
+                Some(a) => format!("Assigned to {}", a),
+                None => "Unassigned".to_string(),
+            }
+        }
+        ActivityAction::StatusChanged { old_status, new_status } => {
+            format!("Status: {} → {}", old_status, new_status)
+        }
+        ActivityAction::GitCommitLinked { commit_hash, branch_name } => {
+            let branch = branch_name.as_deref().unwrap_or("");
+            format!("Linked commit {} ({})", &commit_hash[..7.min(commit_hash.len())], branch)
+        }
+        ActivityAction::GitCommitUnlinked { commit_hash } => {
+            format!("Unlinked commit {}", &commit_hash[..7.min(commit_hash.len())])
+        }
+    }
+}
+
+fn render_git_refs_tab(frame: &mut Frame, refs: &[GitReference], scroll: usize, area: Rect) {
+    if refs.is_empty() {
+        render_placeholder_tab(frame, "Git References", "No commits linked yet", area);
+        return;
+    }
+
+    let lines: Vec<Line> = refs
+        .iter()
+        .skip(scroll)
+        .map(|git_ref| {
+            let branch = git_ref.branch_name.as_deref().unwrap_or("-");
+            let date = git_ref.created_at.format("%Y-%m-%d").to_string();
+
+            Line::from(vec![
+                Span::styled(
+                    format!("  {}  ", git_ref.short_hash),
+                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("{:<12}", branch),
+                    Style::default().fg(Color::Cyan),
+                ),
+                Span::styled(
+                    date,
+                    Style::default().fg(Color::DarkGray),
+                ),
+            ])
+        })
+        .collect();
+
+    let content = Paragraph::new(lines)
+        .block(
+            Block::default()
+                .title(format!(" Git References ({}) ", refs.len()))
+                .borders(Borders::ALL),
+        );
     frame.render_widget(content, area);
 }
 

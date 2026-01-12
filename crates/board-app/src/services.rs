@@ -343,6 +343,11 @@ impl CardService {
         self.uow.comments().list_by_card(card_id).await
     }
 
+    /// Get activity history for a card.
+    pub async fn get_activities(&self, card_id: Id, limit: usize) -> RepoResult<Vec<Activity>> {
+        self.uow.activities().list_by_card(card_id, limit).await
+    }
+
     /// List child cards of a given parent.
     pub async fn list_children(&self, parent_id: Id) -> RepoResult<Vec<Card>> {
         let all_cards = self.uow.cards().list_by_board(

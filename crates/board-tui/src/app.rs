@@ -1,7 +1,7 @@
 //! Application state and logic for the TUI.
 
-use board_app::{BoardService, BoardView, CardService, ColumnService, CreateCardCommand, UpdateCardCommand};
-use board_domain::{Card, Column, Id, Priority, UnitOfWork};
+use board_app::{BoardService, BoardView, CardService, ColumnService, CreateCardCommand, GitService, UpdateCardCommand};
+use board_domain::{Activity, Card, Column, GitReference, Id, Priority, UnitOfWork};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -99,12 +99,17 @@ pub struct App {
     pub fullscreen_section: EditorSection,
     /// Full-screen editor active tab
     pub fullscreen_tab: FullScreenTab,
+    /// Cached activities for current card
+    pub card_activities: Vec<Activity>,
+    /// Cached git refs for current card
+    pub card_git_refs: Vec<GitReference>,
 
     // Services
     board_service: BoardService,
     card_service: CardService,
     #[allow(dead_code)]
     column_service: ColumnService,
+    git_service: GitService,
 }
 
 /// Actions that need confirmation.
@@ -139,9 +144,12 @@ impl App {
             fullscreen_scroll: 0,
             fullscreen_section: EditorSection::default(),
             fullscreen_tab: FullScreenTab::default(),
+            card_activities: Vec::new(),
+            card_git_refs: Vec::new(),
             board_service: BoardService::new(uow.clone()),
             card_service: CardService::new(uow.clone()),
-            column_service: ColumnService::new(uow),
+            column_service: ColumnService::new(uow.clone()),
+            git_service: GitService::new(uow),
         }
     }
 
@@ -349,6 +357,40 @@ impl App {
     /// Scroll full-screen view down.
     pub fn fullscreen_scroll_down(&mut self) {
         self.fullscreen_scroll = self.fullscreen_scroll.saturating_add(1);
+    }
+
+    /// Load activities for the selected card.
+    pub async fn load_card_activities(&mut self) -> Result<(), String> {
+        if let Some(card) = self.selected_card_data() {
+            let card_id = card.id;
+            match self.card_service.get_activities(card_id, 50).await {
+                Ok(activities) => {
+                    self.card_activities = activities;
+                    Ok(())
+                }
+                Err(e) => Err(format!("Failed to load activities: {}", e)),
+            }
+        } else {
+            self.card_activities.clear();
+            Ok(())
+        }
+    }
+
+    /// Load git refs for the selected card.
+    pub async fn load_card_git_refs(&mut self) -> Result<(), String> {
+        if let Some(card) = self.selected_card_data() {
+            let card_id = card.id;
+            match self.git_service.list_commits(card_id).await {
+                Ok(refs) => {
+                    self.card_git_refs = refs;
+                    Ok(())
+                }
+                Err(e) => Err(format!("Failed to load git refs: {}", e)),
+            }
+        } else {
+            self.card_git_refs.clear();
+            Ok(())
+        }
     }
 
     /// Move target column left.
