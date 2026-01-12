@@ -38,6 +38,7 @@ pub fn render(frame: &mut Frame, app: &App) {
         AppMode::EditCard => render_card_form(frame, app, " Edit Card "),
         AppMode::MoveCard => render_move_card(frame, app),
         AppMode::Confirm => render_confirm(frame, app),
+        AppMode::AddComment => render_add_comment(frame, app),
         _ => {}
     }
 }
@@ -57,6 +58,7 @@ fn render_header(frame: &mut Frame, app: &App, area: Rect) {
         AppMode::BoardSelect => "SELECT BOARD",
         AppMode::Confirm => "CONFIRM",
         AppMode::FullScreenCard => "FULL SCREEN",
+        AppMode::AddComment => "ADD COMMENT",
     };
 
     let auto_refresh_indicator = if app.auto_refresh {
@@ -224,7 +226,8 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
         AppMode::MoveCard => "h/l: select column | Enter: move | Esc: cancel",
         AppMode::BoardSelect => "j/k: select | Enter: open | q: quit",
         AppMode::Confirm => "y: confirm | n/Esc: cancel",
-        AppMode::FullScreenCard => "d/c/h/g/s: tabs | j/k: scroll | e: edit | m: move | q/Esc: back",
+        AppMode::FullScreenCard => "d/c/h/g/s: tabs | j/k: scroll | a: comment | e: edit | m: move | q/Esc: back",
+        AppMode::AddComment => "Enter: submit | Esc: cancel",
     };
 
     let message = app.message.as_deref().unwrap_or(help_text);
@@ -401,6 +404,35 @@ fn render_move_card(frame: &mut Frame, app: &App) {
     );
 
     frame.render_widget(list, area);
+}
+
+fn render_add_comment(frame: &mut Frame, app: &App) {
+    let area = centered_rect(60, 30, frame.area());
+    frame.render_widget(Clear, area);
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .margin(1)
+        .constraints([
+            Constraint::Min(3), // Input area
+            Constraint::Length(1), // Spacer
+        ])
+        .split(area);
+
+    let block = Block::default()
+        .title(" Add Comment ")
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Green));
+    frame.render_widget(block, area);
+
+    let input = Paragraph::new(app.comment_buffer.as_str())
+        .wrap(Wrap { trim: false })
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Yellow)),
+        );
+    frame.render_widget(input, chunks[0]);
 }
 
 fn render_confirm(frame: &mut Frame, app: &App) {

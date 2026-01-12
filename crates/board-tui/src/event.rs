@@ -24,6 +24,7 @@ pub enum AsyncAction {
     LoadCardActivities,
     LoadCardGitRefs,
     LoadCardChildren,
+    SubmitComment,
 }
 
 /// Handle a key event based on current mode.
@@ -43,6 +44,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> EventResult {
         AppMode::BoardSelect => handle_board_select_mode(app, key),
         AppMode::Confirm => handle_confirm_mode(app, key),
         AppMode::FullScreenCard => handle_full_screen_card_mode(app, key),
+        AppMode::AddComment => handle_add_comment_mode(app, key),
     }
 }
 
@@ -255,7 +257,30 @@ fn handle_full_screen_card_mode(app: &mut App, key: KeyEvent) -> EventResult {
         // Actions
         KeyCode::Char('e') => app.enter_edit_card(),
         KeyCode::Char('m') => app.enter_move_card(),
+        KeyCode::Char('a') if app.fullscreen_tab == FullScreenTab::Comments => {
+            app.enter_add_comment();
+        }
 
+        _ => {}
+    }
+    EventResult::Continue
+}
+
+fn handle_add_comment_mode(app: &mut App, key: KeyEvent) -> EventResult {
+    match key.code {
+        KeyCode::Esc => {
+            app.comment_buffer.clear();
+            app.mode = AppMode::FullScreenCard;
+        }
+        KeyCode::Enter => {
+            return EventResult::AsyncAction(AsyncAction::SubmitComment);
+        }
+        KeyCode::Char(c) => {
+            app.comment_buffer.push(c);
+        }
+        KeyCode::Backspace => {
+            app.comment_buffer.pop();
+        }
         _ => {}
     }
     EventResult::Continue

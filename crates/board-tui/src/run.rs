@@ -93,6 +93,7 @@ async fn execute_async_action(app: &mut App, action: AsyncAction) {
         AsyncAction::LoadCardActivities => app.load_card_activities().await,
         AsyncAction::LoadCardGitRefs => app.load_card_git_refs().await,
         AsyncAction::LoadCardChildren => app.load_card_children().await,
+        AsyncAction::SubmitComment => app.submit_comment().await,
     };
 
     if let Err(e) = result {

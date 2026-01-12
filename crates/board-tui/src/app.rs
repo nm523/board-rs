@@ -24,6 +24,8 @@ pub enum AppMode {
     Confirm,
     /// Full-screen card editor
     FullScreenCard,
+    /// Adding a comment to a card
+    AddComment,
 }
 
 /// Input field being edited in create mode.
@@ -107,6 +109,8 @@ pub struct App {
     pub card_git_refs: Vec<GitReference>,
     /// Cached child cards for current card
     pub card_children: Vec<Card>,
+    /// Buffer for comment input
+    pub comment_buffer: String,
 
     // Services
     board_service: BoardService,
@@ -152,6 +156,7 @@ impl App {
             card_activities: Vec::new(),
             card_git_refs: Vec::new(),
             card_children: Vec::new(),
+            comment_buffer: String::new(),
             board_service: BoardService::new(uow.clone()),
             card_service: CardService::new(uow.clone()),
             column_service: ColumnService::new(uow.clone()),
@@ -430,6 +435,44 @@ impl App {
         } else {
             self.card_children.clear();
             Ok(())
+        }
+    }
+
+    /// Enter add comment mode.
+    pub fn enter_add_comment(&mut self) {
+        if self.selected_card_data().is_some() {
+            self.previous_mode = self.mode;
+            self.mode = AppMode::AddComment;
+            self.comment_buffer.clear();
+        }
+    }
+
+    /// Submit the current comment.
+    pub async fn submit_comment(&mut self) -> Result<(), String> {
+        let content = self.comment_buffer.trim().to_string();
+        if content.is_empty() {
+            return Err("Comment cannot be empty".to_string());
+        }
+
+        let card_id = self
+            .selected_card_data()
+            .ok_or("No card selected")?
+            .id;
+
+        match self
+            .card_service
+            .add_comment(card_id, "tui".to_string(), content)
+            .await
+        {
+            Ok(_) => {
+                self.message = Some("Comment added".to_string());
+                self.comment_buffer.clear();
+                self.mode = AppMode::FullScreenCard;
+                // Reload comments
+                self.load_card_comments().await?;
+                Ok(())
+            }
+            Err(e) => Err(format!("Failed to add comment: {}", e)),
         }
     }
 
