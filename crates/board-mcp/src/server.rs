@@ -1,7 +1,7 @@
 //! MCP server implementation for board-rs.
 
 use board_app::{BoardService, CardService, ColumnService, CreateCardCommand, GitService};
-use board_domain::{CardStatus, CardType, Id, Priority, UnitOfWork};
+use board_domain::{CardStatus, CardType, Id, Priority, UnitOfWork, WorkflowType};
 use rmcp::{
     handler::server::{tool::ToolRouter, wrapper::Parameters},
     model::{CallToolResult, Content, ServerCapabilities, ServerInfo},
@@ -44,6 +44,8 @@ pub struct CreateBoardRequest {
     pub name: String,
     /// Optional description
     pub description: Option<String>,
+    /// Workflow type: "sequential" (adjacent moves only) or "free" (any move). Defaults to "sequential".
+    pub workflow_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -165,6 +167,7 @@ struct BoardSummary {
     id: String,
     name: String,
     description: Option<String>,
+    workflow_type: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -224,6 +227,7 @@ impl BoardMcpServer {
                 id: b.id.to_string(),
                 name: b.name,
                 description: b.description,
+                workflow_type: b.workflow_type.to_string(),
             })
             .collect();
 
@@ -238,9 +242,16 @@ impl BoardMcpServer {
         &self,
         Parameters(req): Parameters<CreateBoardRequest>,
     ) -> Result<CallToolResult, McpError> {
+        let workflow_type = req
+            .workflow_type
+            .as_ref()
+            .map(|w| w.parse::<WorkflowType>())
+            .transpose()
+            .map_err(|e| McpError::invalid_params(format!("Invalid workflow_type: {}", e), None))?;
+
         let board = self
             .board_service
-            .create_board(req.name, req.description)
+            .create_board(req.name, req.description, workflow_type)
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
 
@@ -248,6 +259,7 @@ impl BoardMcpServer {
             id: board.id.to_string(),
             name: board.name,
             description: board.description,
+            workflow_type: board.workflow_type.to_string(),
         };
 
         let json = serde_json::to_string_pretty(&summary)
@@ -281,6 +293,7 @@ impl BoardMcpServer {
                 id: view.board.id.to_string(),
                 name: view.board.name,
                 description: view.board.description,
+                workflow_type: view.board.workflow_type.to_string(),
             },
             columns: view
                 .columns

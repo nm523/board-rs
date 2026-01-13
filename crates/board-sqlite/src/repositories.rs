@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use board_domain::{
     Activity, ActivityAction, ActivityRepository, Board, BoardRepository, Card, CardQuery,
-    CardRepository, CardType, ChecklistItem, ChecklistRepository, Column, ColumnRepository, Comment,
+    CardRepository, ChecklistItem, ChecklistRepository, Column, ColumnRepository, Comment,
     CommentRepository, GitReference, GitReferenceRepository, Id, Label, LabelRepository,
     RepoError, RepoResult, UnitOfWork,
 };
@@ -83,6 +83,7 @@ struct BoardRow {
     id: String,
     name: String,
     description: Option<String>,
+    workflow_type: String,
     created_at: String,
     updated_at: String,
 }
@@ -95,6 +96,7 @@ impl TryFrom<BoardRow> for Board {
             id: row.id.parse().map_err(|e| RepoError::Internal(format!("{}", e)))?,
             name: row.name,
             description: row.description,
+            workflow_type: row.workflow_type.parse().map_err(|e: String| RepoError::Internal(e))?,
             created_at: parse_datetime(&row.created_at)?,
             updated_at: parse_datetime(&row.updated_at)?,
         })
@@ -115,11 +117,12 @@ impl SqliteBoardRepository {
 impl BoardRepository for SqliteBoardRepository {
     async fn create(&self, board: &Board) -> RepoResult<()> {
         sqlx::query(
-            "INSERT INTO boards (id, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO boards (id, name, description, workflow_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(board.id.to_string())
         .bind(&board.name)
         .bind(&board.description)
+        .bind(board.workflow_type.to_string())
         .bind(board.created_at.to_rfc3339())
         .bind(board.updated_at.to_rfc3339())
         .execute(&self.pool)
@@ -149,9 +152,10 @@ impl BoardRepository for SqliteBoardRepository {
     }
 
     async fn update(&self, board: &Board) -> RepoResult<()> {
-        sqlx::query("UPDATE boards SET name = ?, description = ?, updated_at = ? WHERE id = ?")
+        sqlx::query("UPDATE boards SET name = ?, description = ?, workflow_type = ?, updated_at = ? WHERE id = ?")
             .bind(&board.name)
             .bind(&board.description)
+            .bind(board.workflow_type.to_string())
             .bind(board.updated_at.to_rfc3339())
             .bind(board.id.to_string())
             .execute(&self.pool)

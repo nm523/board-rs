@@ -51,6 +51,7 @@ pub struct Board {
     pub id: Id,
     pub name: String,
     pub description: Option<String>,
+    pub workflow_type: WorkflowType,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -62,9 +63,15 @@ impl Board {
             id: Id::new(),
             name: name.into(),
             description,
+            workflow_type: WorkflowType::default(),
             created_at: now,
             updated_at: now,
         }
+    }
+
+    pub fn with_workflow_type(mut self, workflow_type: WorkflowType) -> Self {
+        self.workflow_type = workflow_type;
+        self
     }
 }
 
@@ -212,6 +219,39 @@ impl std::str::FromStr for CardType {
             "task" | "t" => Ok(CardType::Task),
             "bug" | "b" => Ok(CardType::Bug),
             _ => Err(format!("unknown card type: {}", s)),
+        }
+    }
+}
+
+/// Workflow type for a board, controlling card movement rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkflowType {
+    /// Cards can only move to adjacent columns (position ±1).
+    /// This prevents skipping workflow steps (e.g., To Do → Done).
+    #[default]
+    Sequential,
+    /// Cards can move to any column freely.
+    Free,
+}
+
+impl std::fmt::Display for WorkflowType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WorkflowType::Sequential => write!(f, "sequential"),
+            WorkflowType::Free => write!(f, "free"),
+        }
+    }
+}
+
+impl std::str::FromStr for WorkflowType {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_lowercase().as_str() {
+            "sequential" => Ok(WorkflowType::Sequential),
+            "free" => Ok(WorkflowType::Free),
+            _ => Err(format!("unknown workflow type: {} (expected 'sequential' or 'free')", s)),
         }
     }
 }

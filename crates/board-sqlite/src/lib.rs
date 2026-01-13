@@ -47,6 +47,7 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         ("002_git_references", include_str!("../../../migrations/002_git_references.sql")),
         ("003_card_hierarchy", include_str!("../../../migrations/003_card_hierarchy.sql")),
         ("004_short_ids", include_str!("../../../migrations/004_short_ids.sql")),
+        ("005_workflow_type", include_str!("../../../migrations/005_workflow_type.sql")),
     ];
 
     for (name, sql) in migrations {

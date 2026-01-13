@@ -1,7 +1,7 @@
 //! CLI entry point for board-rs.
 
 use board_app::{BoardService, CardService, ColumnService, CreateCardCommand, GitService};
-use board_domain::{CardType, Id, Priority};
+use board_domain::{CardType, Id, Priority, WorkflowType};
 use board_sqlite::{init_database, SqliteUnitOfWork};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -92,6 +92,9 @@ enum BoardCommands {
         /// Description of the board
         #[arg(short, long)]
         description: Option<String>,
+        /// Workflow type: 'sequential' (cards move to adjacent columns only) or 'free' (cards move anywhere)
+        #[arg(short, long, default_value = "sequential")]
+        workflow: String,
     },
     /// List all boards
     List,
@@ -253,9 +256,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             board_tui::run(uow).await?;
         }
         Commands::Board { action } => match action {
-            BoardCommands::Create { name, description } => {
-                let board = board_service.create_board(name, description).await?;
-                println!("Created board: {} ({})", board.name, board.id);
+            BoardCommands::Create { name, description, workflow } => {
+                let workflow_type: WorkflowType = workflow.parse().map_err(|e: String| e)?;
+                let board = board_service.create_board(name, description, Some(workflow_type)).await?;
+                println!("Created board: {} ({}) [workflow: {}]", board.name, board.id, board.workflow_type);
             }
             BoardCommands::List => {
                 let boards = board_service.list_boards().await?;
@@ -279,6 +283,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 match board_service.get_board_full(board_id).await? {
                     Some(view) => {
                         println!("Board: {} ({})", view.board.name, view.board.id);
+                        println!("Workflow: {}", view.board.workflow_type);
                         if let Some(desc) = &view.board.description {
                             println!("Description: {}", desc);
                         }

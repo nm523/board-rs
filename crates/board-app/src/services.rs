@@ -5,7 +5,7 @@
 
 use board_domain::{
     Activity, ActivityAction, Board, Card, CardStatus, CardType, Column, Comment, GitReference, Id,
-    Priority, RepoResult, UnitOfWork,
+    Priority, RepoResult, UnitOfWork, WorkflowType,
 };
 use std::sync::Arc;
 
@@ -32,8 +32,12 @@ impl BoardService {
         &self,
         name: String,
         description: Option<String>,
+        workflow_type: Option<WorkflowType>,
     ) -> RepoResult<Board> {
-        let board = Board::new(name, description);
+        let mut board = Board::new(name, description);
+        if let Some(wt) = workflow_type {
+            board = board.with_workflow_type(wt);
+        }
         self.uow.boards().create(&board).await?;
 
         // Create default Kanban columns
@@ -295,7 +299,41 @@ impl CardService {
             .await?
             .ok_or_else(|| board_domain::RepoError::NotFound(format!("card {}", card_id)))?;
 
-        let from_column = card.column_id;
+        let from_column_id = card.column_id;
+
+        // Get source and target columns to validate workflow rules
+        let from_column = self
+            .uow
+            .columns()
+            .get_by_id(from_column_id)
+            .await?
+            .ok_or_else(|| board_domain::RepoError::NotFound("source column".to_string()))?;
+
+        let to_column = self
+            .uow
+            .columns()
+            .get_by_id(to_column_id)
+            .await?
+            .ok_or_else(|| board_domain::RepoError::NotFound("target column".to_string()))?;
+
+        // Get board to check workflow type
+        let board = self
+            .uow
+            .boards()
+            .get_by_id(from_column.board_id)
+            .await?
+            .ok_or_else(|| board_domain::RepoError::NotFound("board".to_string()))?;
+
+        // Validate workflow rules
+        if board.workflow_type == WorkflowType::Sequential {
+            let position_diff = (to_column.position - from_column.position).abs();
+            if position_diff > 1 {
+                return Err(board_domain::RepoError::Validation(format!(
+                    "Cannot move from '{}' to '{}' - sequential workflow only allows adjacent column moves",
+                    from_column.name, to_column.name
+                )));
+            }
+        }
 
         self.uow
             .cards()
@@ -307,7 +345,7 @@ impl CardService {
             card_id,
             actor,
             ActivityAction::Moved {
-                from_column,
+                from_column: from_column_id,
                 to_column: to_column_id,
             },
         );
